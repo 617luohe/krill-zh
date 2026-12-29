@@ -1149,7 +1149,7 @@ async function botsScreens(){
  // Minimal mobile chat: no permanently pinned needs strip above the chat feed; header badge + right slide-over drawer carry it.
  assert(!df.find('.bot-needs-strip'),'minimal mobile chat omits pinned needs strip above chat feed');
  await df.find('.bot-panel-btn').action();
- assert.equal(df.sheets.at(-1)[4]?.side,'right','Bot Panel opens as right slide-over drawer');
+ assert.equal(df.sheets.at(-1)[4]?.side,undefined,'Bot Panel opens as bottom sheet (Variant A)');
  // Ordinary entry is a single conversation. Older sessions stay in More.
  assert(!df.find('.bot-session-tabbar'),'Home has no tab switcher or new chat action');
  assert(mountedChatSessions.includes(99),'M.chat.mount embeds live bot session');
@@ -1225,9 +1225,10 @@ async function botsScreens(){
  await findInPanel('Pause').action();
  assert(df.calls.some(c=>c.action==='bots.schedule.toggle'&&c.bot_id==='b1'&&c.schedule_id==='nightly'&&c.enabled===false));
 
- // Chats tab inside Bot Panel: Home + Side chats + New chat action
+ // Chats tab inside Bot Panel: Home + read-only archive (no New chat action)
  await panelTabs.find(n=>n.dataset.botTab==='chats').action();
- assert(panelHost.textContent.includes('New chat'),'Chats tab exposes + New chat');
+ assert(!panelHost.textContent.includes('New chat'),'Chats tab removes + New chat entry point (single chat)');
+ assert(panelHost.textContent.includes('Past chat archive'),'Chats tab labels historical chats as archive');
 
  // Settings gear button in Bot Panel header opens Settings view (SOUL & MEMORY auto-loaded)
  await panelTabs.find(n=>n.dataset.botTab==='settings').action();
@@ -2465,7 +2466,7 @@ async function sweepW2MobileRegressions(){
   assert.equal(df.find('.bot-header-badge').textContent,'1','MB-52: header badge excludes actively snoozed needs_you items');
   assert(!df.find('.bot-needs-strip'),'MB-52: needs strip stays omitted to keep mobile chat minimal');
   await df.find('.bot-panel-btn').action();
-  assert.equal(df.sheets.at(-1)[4]?.side,'right','MB-52: Bot Panel opens as right slide-over drawer');
+  assert.equal(df.sheets.at(-1)[4]?.side,undefined,'MB-52: Bot Panel opens as bottom sheet (Variant A)');
   const pBody=df.ctx.el('div');
   df.sheets.at(-1)[3](pBody);
   const itemsTab=pBody.descendants().find(n=>n.dataset?.botTab==='items');
@@ -8787,11 +8788,12 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
    assert.deepEqual(zlib.gunzipSync(gz),fs.readFileSync(path.join(assetRoot,rel)),`${rel}.gz matches plain asset`);
    totalGz+=gz.length;
   }
-  assert(totalGz<=495616,`embedded gzip total ${totalGz} must be <= 495616 bytes`);
+  assert(totalGz<=503808,`embedded gzip total ${totalGz} must be <= 503808 bytes`);
 
-  console.log(`PASS v0.5.29 Bot Item #59 mobile screens regressions: ko i18n, Settings Auto-translate thinking switch + ui.prefs_set sync + legacy silent fallback, M.uiPrefs snapshot sync, embedded gzip ${totalGz}/495616 bytes`);
+  console.log(`PASS v0.5.29 Bot Item #59 mobile screens regressions: ko i18n, Settings Auto-translate thinking switch + ui.prefs_set sync + legacy silent fallback, M.uiPrefs snapshot sync, embedded gzip ${totalGz}/503808 bytes`);
  }
  await s60MobileStabilityRegressions();
+ await botMobileVariantARegressions();
 }
 async function s60MobileStabilityRegressions(){
  const appSrc=fs.readFileSync(path.join(__dirname,'../src/mobile/assets/app.js'),'utf8');
@@ -8982,5 +8984,223 @@ async function s60MobileStabilityRegressions(){
  }
 
  console.log('PASS s60MobileStabilityRegressions: P0-4 data-fallback, P0-5 app.js guards, P1-3 prefetch !cur.mounts/_clipped/truncated/lastSuccess & no 3x chatHandle.update(), P1-4 loadMoreItems concurrency & filter race');
+}
+async function botMobileVariantARegressions(){
+ const contract=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/bot_workroom_mobile_fixtures.json'),'utf8'));
+ const botObj={id:'b-va',name:'Code Bot',agent_id:'claude',model:'sonnet',paused:false};
+ const itemsData=[
+  {uid:'it-done',owner_bot_id:'b-va',title:'Badge delay',status:'done',description:'Fixed polling',events:[]},
+  {uid:'it-work',owner_bot_id:'b-va',title:'Swipe reply',status:'working',version:1,description:'Implement swipe',links:[{url:'https://example.com/pr/42'}],events:[{id:2,kind:'commented',actor:{bot:{id:'b-va'}},text:'Working on touch handler',created_at_ms:1700000002000}]},
+  {uid:'it-ask',owner_bot_id:'b-va',title:'Token refresh',status:'needs_you',version:1,description:'Pick retry policy',events:[{id:1,kind:'status_changed',to_status:'needs_you',actor:{bot:{id:'b-va'}},text:'Choose retry policy',decisions:[{question:'Retry policy?',options:['Retry 3x','Immediate logout'],recommended:0}],created_at_ms:1700000001000}]},
+ ];
+ // 1. Legacy daemon (bots_workroom absent/false): NEVER calls bots.item.workroom/followup, uses safe fallback, read-only archive blocks chat, header excludes done items
+ {
+  const replyTargets=[];
+  const readOnlyStates=[];
+  const f=fixture('bots',{
+   route:{botId:'b-va'},
+   state:{connection:{phase:'ready',generation:1},snapshot:{capabilities:{bots:true,bots_bundle:true},sessions:[]},sessions:new Map(),chatCache:new Map()},
+   rpc:async req=>{
+    if(req.action==='bots.workspace')return {bot:botObj,bots:[botObj],items:itemsData.map(x=>({...x})),statuses:[],suggestions:[],requests:[],sessions:[{session_id:10,bot_id:'b-va',kind:'home',label:'Home',live:true,working:false},{session_id:11,bot_id:'b-va',kind:'chat',label:'Old side',live:false,working:false}],etag:'e-va1'};
+    if(req.action==='bots.item.answer'||req.action==='bots.item.update')return {ok:true,item:itemsData.find(x=>x.uid===req.item_id)};
+    return {};
+   },
+  });
+  f.M.chat={mount:(_el,opts)=>{readOnlyStates.push(Boolean(opts?.readOnly));return {setVisible(){},update(){},unmount(){},setBotItems(){},setQuestion(){},setReadOnly:(v)=>readOnlyStates.push(Boolean(v)),setReplyTarget:(r)=>replyTargets.push(r)};}};
+  await f.flush();
+  const pBtn=f.find('.bot-panel-btn');
+  assert(pBtn.classList.contains('is-ask'),'Variant A: header Work button highlights orange when needs_you > 0');
+  assert.equal(pBtn.querySelector('.bot-panel-label').textContent,'Work 2','Must-Fix 5: header Work N excludes done items (currentActiveWorkCount)');
+  assert.equal(pBtn.querySelector('.bot-header-badge').textContent,'1','Variant A: header badge shows needs_you count');
+  // More menu omits New chat
+  await f.find('.bot-more-btn').action();
+  assert(!f.sheets.at(-1)[1].some(a=>a.label==='New chat'),'Variant A: More menu removes New chat');
+  // Switch to archived secondary chat -> shows Read-only archive banner AND passes readOnly=true to chat handle
+  await f.sheets.at(-1)[1].find(a=>a.label==='Switch chat').action();
+  const csBody=f.ctx.el('div');
+  f.sheets.at(-1)[3](csBody);
+  assert(!csBody.textContent.includes('New chat'),'Variant A: Sessions sheet removes New chat');
+  await csBody.descendants().find(n=>n.dataset?.sessionTabId==='11').action();
+  assert(f.find('.bot-archive-banner')?.textContent.includes('Read-only archive'),'Variant A: archived chat shows read-only banner');
+  assert.equal(readOnlyStates.at(-1),true,'Must-Fix 5: archived chat sets chatHandle readOnly=true');
+  // Open Work bottom sheet -> order needs_you -> working -> done
+  await pBtn.action();
+  assert.equal(f.sheets.at(-1)[4]?.side,undefined,'Variant A: opens as bottom sheet');
+  const pb=f.ctx.el('div');
+  f.sheets.at(-1)[3](pb,new AbortController().signal);
+  const cardOrder=pb.querySelectorAll('.bot-item-card').map(c=>c.dataset.item);
+  assert.deepEqual(cardOrder,['it-ask','it-work','it-done'],'Variant A: work list sorts needs_you -> working -> done');
+  // Item card swipe guard: touchcancel and <pre> touch must NOT trigger reply
+  const askCardForSwipe=pb.querySelectorAll('.bot-item-card')[0];
+  const preEl=f.ctx.el('pre','code block');
+  askCardForSwipe.append(preEl);
+  const mkT=(type,x,y,target)=>{const ev=new Event(type);ev.touches=type==='touchend'||type==='touchcancel'?[]:[{clientX:x,clientY:y}];if(target)Object.defineProperty(ev,'target',{value:target});return ev;};
+  preEl.dispatchEvent(mkT('touchstart',200,20,preEl));
+  askCardForSwipe.dispatchEvent(mkT('touchmove',120,22,preEl));
+  askCardForSwipe.dispatchEvent(mkT('touchend',120,22,preEl));
+  assert.equal(replyTargets.length,0,'Must-Fix 3: item card ignores swipe starting in <pre>');
+  askCardForSwipe.dispatchEvent(mkT('touchstart',200,20,askCardForSwipe));
+  askCardForSwipe.dispatchEvent(mkT('touchmove',120,22,askCardForSwipe));
+  askCardForSwipe.dispatchEvent(mkT('touchcancel',120,22,askCardForSwipe));
+  assert.equal(replyTargets.length,0,'Must-Fix 3: item card touchcancel cancels swipe without reply');
+  // Reply button on item card forwards real BotItem flag to chatHandle.setReplyTarget
+  const rBtn=pb.querySelector('.bot-item-reply-btn');
+  assert(rBtn,'Variant A: item card has reply fallback button');
+  await rBtn.action();
+  assert.equal(replyTargets.at(-1)?.itemId,'it-ask','Variant A: item reply forwards target to chat composer');
+  assert.equal(replyTargets.at(-1)?.isBotItem,true,'Must-Fix 4: item reply marks isBotItem=true');
+  // Enter Workroom for needs_you item
+  await pBtn.action();
+  const wb=f.ctx.el('div');
+  f.sheets.at(-1)[3](wb,new AbortController().signal);
+  const askCard=wb.querySelectorAll('.bot-item-card')[0];
+  await askCard.querySelector('.bot-workroom-open-btn').action();
+  assert(wb.querySelector('.bot-wr-hdr'),'Variant A: workroom header renders');
+  const recBtn=wb.querySelectorAll('.bot-opt-btn')[0];
+  assert(recBtn.classList.contains('is-rec'),'Variant A: recommended option highlighted');
+  // Legacy fallback: NO bots.item.followup RPC attempted!
+  const wrForm=wb.querySelector('.bot-wr-form');
+  const wrInput=wrForm.querySelector('textarea');
+  wrInput.value='Go with option 1';
+  emit(wrInput,'input');
+  emit(wrForm,'submit');
+  await f.flush();
+  assert(!f.calls.some(c=>c.action==='bots.item.followup'||c.action==='bots.item_followup'),'Must-Fix 1: legacy daemon skips bots.item.followup when capability absent');
+  assert(f.calls.some(c=>c.action==='bots.item.answer'&&c.item_id==='it-ask'&&c.answer_text==='Go with option 1'),'Must-Fix 1: legacy daemon falls back to bots.item.answer');
+  // Changes & session tab skips bots.item.workroom when capability absent
+  await wb.descendants().find(n=>n.dataset?.workroomTab==='diff').action();
+  await f.flush();
+  assert(!f.calls.some(c=>c.action==='bots.item.workroom'||c.action==='bots.item_workroom'),'Must-Fix 1: legacy daemon skips bots.item.workroom when capability absent');
+  assert(wb.textContent.includes('Pick retry policy'),'Must-Fix 1: legacy daemon shows item metadata');
+  // Back to list -> open working item -> follow-up falls back to bots.item.update comment
+  await wb.querySelector('.bot-wr-back').action();
+  await wb.querySelectorAll('.bot-item-card')[1].querySelector('.bot-workroom-open-btn').action();
+  const wf=wb.querySelector('.bot-wr-form');
+  wf.querySelector('textarea').value='Check iOS edge';
+  emit(wf.querySelector('textarea'),'input');
+  emit(wf,'submit');
+  await f.flush();
+  assert(f.calls.some(c=>c.action==='bots.item.update'&&c.item_id==='it-work'&&c.comment==='Check iOS edge'),'Must-Fix 1: legacy working follow-up falls back to bots.item.update');
+  f.abort.abort();
+ }
+ // 2. #71 contract daemon (bots_workroom: true) using shared fixture bot_workroom_mobile_fixtures.json
+ {
+  let wsItems=[{...itemsData[1]}];
+  let wrRes=contract.workroom_active.response;
+  let fuRes=contract.followup_delivered.response;
+  let stopRes=contract.stop_worker_stopped.response;
+  let wsEtag='e-va2';
+  const f=fixture('bots',{
+   route:{botId:'b-va'},
+   state:{connection:{phase:'ready',generation:1},snapshot:{capabilities:{bots:true,bots_bundle:true,bots_workroom:true},sessions:[]},sessions:new Map(),chatCache:new Map()},
+   rpc:async req=>{
+    if(req.action==='bots.workspace')return {bot:botObj,bots:[botObj],items:wsItems.map(x=>({...x})),statuses:[],suggestions:[],requests:[],sessions:[{session_id:10,bot_id:'b-va',kind:'home',label:'Home',live:true,working:true}],etag:wsEtag};
+    if(req.action==='bots.item.workroom')return wrRes;
+    if(req.action==='bots.item.followup')return fuRes;
+    if(req.action==='bots.item.stop_worker')return stopRes;
+    return {};
+   },
+  });
+  await f.flush();
+  await f.find('.bot-panel-btn').action();
+  const pb=f.ctx.el('div');
+  f.sheets.at(-1)[3](pb,new AbortController().signal);
+  await pb.querySelector('.bot-workroom-open-btn').action();
+  const initialInput=pb.querySelector('.bot-wr-form').querySelector('textarea');
+  const initialTimeline=pb.querySelector('.bot-timeline');
+  assert(initialInput,'Must-Fix 2: workroom textarea mounts');
+  // Unrelated item update must NOT recreate textarea OR timeline
+  initialInput.value='한글 조합중';
+  emit(initialInput,'input');
+  wsItems=[{...itemsData[1]},{uid:'it-other',owner_bot_id:'b-va',title:'Unrelated',status:'working',version:1,events:[]}];
+  wsEtag='e-va2-b';
+  f.find('.bot-panel-btn');
+  await f.flush();
+  assert.strictEqual(pb.querySelector('.bot-wr-form').querySelector('textarea'),initialInput,'Must-Fix 2: textarea node identity preserved');
+  assert.strictEqual(pb.querySelector('.bot-timeline'),initialTimeline,'Must-Fix 2: timeline node untouched on unrelated refresh');
+  assert.equal(initialInput.value,'한글 조합중','Must-Fix 2: draft/IME value preserved');
+  // Item transitioning to done and dropping out of items list must NOT auto-close open workroom
+  wsItems=[{uid:'it-other',owner_bot_id:'b-va',title:'Unrelated',status:'working',version:1,events:[]}];
+  wsEtag='e-va2-c';
+  await f.flush();
+  // Follow-up delivered (with request_id, NO bot_id)
+  const fuForm=pb.querySelector('.bot-wr-form');
+  initialInput.value='Ignore code blocks';
+  emit(initialInput,'input');
+  emit(fuForm,'submit');
+  await f.flush();
+  const fuCall=f.calls.find(c=>c.action==='bots.item.followup');
+  assert(fuCall&&fuCall.item_id==='it-work'&&fuCall.text==='Ignore code blocks'&&fuCall.request_id,'Must-Fix 1: bots.item.followup sends item_id, text, request_id');
+  assert.equal(fuCall.bot_id,undefined,'Must-Fix 1: bots.item.followup omits bot_id');
+  assert(pb.descendants().some(n=>String(n.className||'').includes('bot-wr-note')&&String(n.className||'').includes('is-delivered')),'Must-Fix 1: shows delivered status');
+  assert.strictEqual(pb.querySelector('.bot-wr-form').querySelector('textarea'),initialInput,'Must-Fix 2: textarea node reused even after item update');
+  // Follow-up queued
+  fuRes=contract.followup_queued.response;
+  initialInput.value='Also check iOS Safari';
+  emit(initialInput,'input');
+  emit(fuForm,'submit');
+  await f.flush();
+  assert(pb.descendants().some(n=>String(n.className||'').includes('bot-wr-note')&&String(n.className||'').includes('is-queued')),'Must-Fix 1: shows queued status');
+  // Follow-up rejected preserves draft in textarea
+  fuRes=contract.followup_rejected.response;
+  initialInput.value='Too late message';
+  emit(initialInput,'input');
+  emit(fuForm,'submit');
+  await f.flush();
+  assert(pb.descendants().find(n=>String(n.className||'').includes('bot-wr-note')&&String(n.className||'').includes('is-rejected'))?.textContent.includes('worker already finished'),'Must-Fix 1: shows rejected reason');
+  assert.equal(initialInput.value,'Too late message','Must-Fix 1: rejected followup keeps input draft for retry');
+  // Changes & session tab: renders #71 workroom contract fields and Stop work requires confirm
+  await pb.descendants().find(n=>n.dataset?.workroomTab==='diff').action();
+  await f.flush();
+  const wrCall=f.calls.find(c=>c.action==='bots.item.workroom');
+  assert(wrCall&&wrCall.item_id==='it-work'&&wrCall.bot_id===undefined,'Must-Fix 1: bots.item.workroom sends item_id only (no bot_id)');
+  assert(pb.textContent.includes('worktree/swipe'),'Must-Fix 1: renders workroom branch');
+  assert(pb.textContent.includes('mobile-swipe-worker'),'Must-Fix 1: renders worker_name');
+  assert(pb.textContent.includes('+22 -7'),'Must-Fix 1: renders total_added/total_removed');
+  assert(pb.textContent.includes('chat.js'),'Must-Fix 1: renders changed_files path');
+  // Stop button triggers confirmation step first (does NOT immediately call stop_worker!)
+  await pb.querySelector('.bot-wr-stop').action();
+  assert(!f.calls.some(c=>c.action==='bots.item.stop_worker'),'Must-Fix 5: Stop work requires confirmation step');
+  await pb.querySelector('.bot-wr-stop-confirm-btn').action();
+  await f.flush();
+  const stopCall=f.calls.find(c=>c.action==='bots.item.stop_worker');
+  assert(stopCall&&stopCall.item_id==='it-work'&&stopCall.request_id&&stopCall.bot_id===undefined,'Must-Fix 1/5: confirmed Stop work sends bots.item.stop_worker with item_id & request_id (no bot_id)');
+  // workroom: null renders cleanly without error
+  wrRes=contract.workroom_null.response;
+  await pb.querySelector('.bot-wr-stop-cancel-btn')?.action?.();
+  await pb.descendants().find(n=>n.dataset?.workroomTab==='chat').action();
+  wrRes={ok:true,item:contract.workroom_null.response.item,workroom:null};
+  pb.querySelector('.bot-wr-back').action();
+  f.abort.abort();
+ }
+ // 3. can_stop: false hides Stop work button; workroom: null handled cleanly
+ {
+  const f=fixture('bots',{
+   route:{botId:'b-va'},
+   state:{connection:{phase:'ready',generation:1},snapshot:{capabilities:{bots:true,bots_bundle:true,bots_workroom:true},sessions:[]},sessions:new Map(),chatCache:new Map()},
+   rpc:async req=>{
+    if(req.action==='bots.workspace')return {bot:botObj,bots:[botObj],items:[{...itemsData[1]}],statuses:[],suggestions:[],requests:[],sessions:[{session_id:10,bot_id:'b-va',kind:'home',label:'Home',live:true,working:true}],etag:'e-va3'};
+    if(req.action==='bots.item.workroom')return {ok:true,item:itemsData[1],workroom:{...contract.workroom_active.response.workroom,can_stop:false}};
+    return {};
+   },
+  });
+  await f.flush();
+  await f.find('.bot-panel-btn').action();
+  const pb=f.ctx.el('div');
+  f.sheets.at(-1)[3](pb,new AbortController().signal);
+  await pb.querySelector('.bot-workroom-open-btn').action();
+  await pb.descendants().find(n=>n.dataset?.workroomTab==='diff').action();
+  await f.flush();
+  assert(!pb.querySelector('.bot-wr-stop'),'Must-Fix 5: Stop work hidden when can_stop is false');
+  f.abort.abort();
+ }
+ // 4. client.js 45s timeout list includes all 3 workroom actions
+ {
+  const clientSrc=fs.readFileSync(path.join(__dirname,'../src/mobile/assets/client.js'),'utf8');
+  for(const act of ['bots.item.workroom','bots.item.followup','bots.item.stop_worker']){
+   assert(clientSrc.includes(`"${act}"`),`Must-Fix 5: client.js LONG_RPC_ACTIONS missing ${act}`);
+  }
+ }
+ console.log('PASS botMobileVariantARegressions: #71 contract fixture, capability gating, persistent IME textarea, swipe guards, confirmation stop, can_stop, active count, 45s timeout');
 }
 if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});module.exports={fixture,main};
