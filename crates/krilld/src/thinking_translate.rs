@@ -1,10 +1,10 @@
-//! Daemon-side UI preferences (`ui_prefs.json`), Korean thinking prompt directive (Layer 1),
-//! and real-time non-blocking English-to-Korean thinking translator (Layer 2) for Item #59.
+//! Daemon-side UI preferences (`ui_prefs.json`), localized thinking prompt directives (Layer 1),
+//! and the real-time non-blocking thinking translator (Layer 2) for Item #59.
 //!
 //! Design invariants:
 //! - Never blocks IPC, polling, or structured agent streaming.
 //! - Zero background threads on startup; at most [`MAX_WORKER_THREADS`] workers are spawned lazily
-//!   on the first cache miss when `language == "ko"` and `translate_thinking == true`.
+//!   on the first cache miss when `language` is `"ko"` or `"zh"` and translation is enabled.
 //! - Strictly bounded LRU cache ([`MAX_CACHE_ENTRIES`], [`MAX_CACHE_BYTES`]) and bounded queue
 //!   ([`WORKER_QUEUE_CAP`]) to stay comfortably within the daemon's 60 MiB memory budget.
 //! - Zero `unwrap()`/`expect()`/`panic!()` in non-test code; worker loops run under `catch_unwind`.
@@ -37,6 +37,8 @@ pub const UI_PREFS_FILE: &str = "ui_prefs.json";
 
 /// Layer 1 prompt directive injected for bot sessions when the daemon UI language is Korean.
 pub const KOREAN_THINKING_DIRECTIVE: &str = "When replying to a Korean user (UI language: Korean), write both your reasoning/thinking summaries and your final responses in Korean (keep code, commands, file paths, and identifiers verbatim).";
+/// Layer 1 prompt directive injected when Chinese thinking translation is enabled.
+pub const CHINESE_THINKING_DIRECTIVE: &str = "回复中文用户（界面语言：简体中文）时，推理/思考摘要和最终回复都使用简体中文（代码、命令、文件路径和标识符保持原样）。";
 
 /// Maximum cached translated paragraph entries.
 pub const MAX_CACHE_ENTRIES: usize = 512;
@@ -70,7 +72,7 @@ const MAX_COMPLETED_SESSIONS: usize = 256;
 type CacheKey = [u8; 16];
 type WakeCallback = Arc<dyn Fn(Option<SessionId>) + Send + Sync>;
 
-/// Normalizes a UI language tag into `"ko"`, `"en"`, or `""` (unset / system-default).
+/// Normalizes a UI language tag into `"ko"`, `"zh"`, `"en"`, or `""` (unset / system-default).
 #[must_use]
 pub fn normalize_language(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -80,14 +82,39 @@ pub fn normalize_language(raw: &str) -> String {
     {
         return String::new();
     }
-    let primary = trimmed
-        .split(['-', '_', '.', '@'])
-        .next()
-        .unwrap_or_default();
+    let locale = trimmed.split(['.', '@']).next().unwrap_or_default();
+    let mut parts = locale.split(['-', '_']);
+    let primary = parts.next().unwrap_or_default();
     if primary.eq_ignore_ascii_case("ko") {
-        "ko".to_owned()
-    } else if primary.eq_ignore_ascii_case("en") {
-        "en".to_owned()
+        return "ko".to_owned();
+    }
+    if primary.eq_ignore_ascii_case("en") {
+        return "en".to_owned();
+    }
+    if !primary.eq_ignore_ascii_case("zh") {
+        return String::new();
+    }
+    // Match the desktop resolver (`krill-app-core` settings/locale.rs): Traditional Chinese
+    // tags are unsupported; otherwise any Simplified subtag (or no subtag) selects `zh`.
+    let subtags: Vec<_> = parts.collect();
+    let traditional = subtags.iter().any(|tag| {
+        tag.eq_ignore_ascii_case("hant")
+            || tag.eq_ignore_ascii_case("tw")
+            || tag.eq_ignore_ascii_case("hk")
+            || tag.eq_ignore_ascii_case("mo")
+    });
+    if traditional {
+        return String::new();
+    }
+    let simplified = subtags.is_empty()
+        || subtags.iter().any(|tag| {
+            tag.eq_ignore_ascii_case("hans")
+                || tag.eq_ignore_ascii_case("chs")
+                || tag.eq_ignore_ascii_case("cn")
+                || tag.eq_ignore_ascii_case("sg")
+        });
+    if simplified {
+        "zh".to_owned()
     } else {
         String::new()
     }
@@ -95,7 +122,7 @@ pub fn normalize_language(raw: &str) -> String {
 
 /// Validates and normalizes a language parameter received over Mobile RPC (`ui.prefs_set`).
 ///
-/// Accepts `""`, `"system"`, `"auto"`, `"ko"` (or `ko-*`), and `"en"` (or `en-*`).
+/// Accepts `""`, `"system"`, `"auto"`, `"ko"`, `"zh"`, and `"en"` (including locale variants).
 /// Rejects oversized strings, control characters, and unsupported language tags.
 pub fn parse_rpc_language(raw: &str) -> io::Result<String> {
     if raw.len() > MAX_UI_PREFS_LANGUAGE_BYTES || raw.chars().any(char::is_control) {
@@ -121,20 +148,14 @@ pub fn parse_rpc_language(raw: &str) -> io::Result<String> {
     Ok(normalized)
 }
 
-/// Normalizes a [`UiPrefs`] value so `language` is always `"ko"`, `"en"`, or `""`.
+/// Normalizes a [`UiPrefs`] value so `language` is always `"ko"`, `"zh"`, `"en"`, or `""`.
 #[must_use]
 pub fn normalize_ui_prefs(mut prefs: UiPrefs) -> UiPrefs {
     prefs.language = normalize_language(&prefs.language);
     prefs
 }
 
-/// Returns `true` when `prefs` selects Korean UI (`"ko"`).
-#[must_use]
-pub fn is_korean_prefs(prefs: &UiPrefs) -> bool {
-    prefs.language.eq_ignore_ascii_case("ko")
-}
-
-/// Derives an initial UI language (`"ko"` or `""`) from POSIX locale environment values.
+/// Derives an initial UI language (`"ko"`, `"zh"`, or `""`) from locale environment values.
 #[must_use]
 pub fn language_from_locale_vars(
     lc_all: Option<&str>,
@@ -146,7 +167,7 @@ pub fn language_from_locale_vars(
         .or_else(|| lc_messages.filter(|s| !s.trim().is_empty()))
         .or_else(|| lang.filter(|s| !s.trim().is_empty()));
     match effective.map(normalize_language) {
-        Some(code) if code == "ko" => code,
+        Some(code) if code == "ko" || code == "zh" => code,
         _ => String::new(),
     }
 }
@@ -232,23 +253,32 @@ pub fn save_ui_prefs(state_dir: &Path, prefs: &UiPrefs) -> io::Result<()> {
     write_atomic_0600(&state_dir.join(UI_PREFS_FILE), &bytes)
 }
 
-/// Appends [`KOREAN_THINKING_DIRECTIVE`] to a bot session preamble without altering the opening
-/// `You are <name>, a bot that runs in Krill.` prefix or trailing `strip_launch_preamble` tails.
-pub fn append_korean_thinking_directive(preamble: &mut String) {
+/// Appends a localized response-language directive without changing launch preamble boundaries.
+/// Translation/enqueue behavior remains separately gated by `translate_thinking`.
+pub fn append_thinking_directive(preamble: &mut String, prefs: &UiPrefs) {
+    match normalize_language(&prefs.language).as_str() {
+        "ko" => append_directive(preamble, KOREAN_THINKING_DIRECTIVE),
+        "zh" => append_directive(preamble, CHINESE_THINKING_DIRECTIVE),
+        _ => {}
+    }
+}
+
+/// Appends `directive` without altering the launch preamble prefix or trailing tails.
+fn append_directive(preamble: &mut String, directive: &str) {
     const RULES_HEADER: &str = "## Rules\n\n";
-    if preamble.contains(KOREAN_THINKING_DIRECTIVE) {
+    if preamble.contains(directive) {
         return;
     }
     if let Some(idx) = preamble.find(RULES_HEADER) {
         let insert_at = idx.saturating_add(RULES_HEADER.len());
-        let bullet = format!("- {KOREAN_THINKING_DIRECTIVE}\n");
+        let bullet = format!("- {directive}\n");
         preamble.insert_str(insert_at, &bullet);
         return;
     }
     if !preamble.is_empty() {
         preamble.push_str("\n\n");
     }
-    preamble.push_str(KOREAN_THINKING_DIRECTIVE);
+    preamble.push_str(directive);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,6 +461,17 @@ fn is_hangul(ch: char) -> bool {
     )
 }
 
+fn is_han(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2FA1F}'
+            | '\u{30000}'..='\u{323AF}'
+    )
+}
+
 fn is_latin_alpha(ch: char) -> bool {
     ch.is_ascii_alphabetic() || (matches!(ch, '\u{00C0}'..='\u{024F}') && ch.is_alphabetic())
 }
@@ -542,6 +583,46 @@ pub fn needs_korean_translation(paragraph: &str) -> bool {
         return false;
     }
     latin >= 12
+}
+
+/// Returns `true` when English prose should be translated to Simplified Chinese.
+#[must_use]
+pub fn needs_chinese_translation(paragraph: &str) -> bool {
+    let stripped = strip_inline_code_and_urls(paragraph);
+    let mut han = 0usize;
+    let mut latin = 0usize;
+    let mut alpha = 0usize;
+    for ch in stripped.chars() {
+        if is_han(ch) {
+            han = han.saturating_add(1);
+            alpha = alpha.saturating_add(1);
+        } else if is_latin_alpha(ch) {
+            latin = latin.saturating_add(1);
+            alpha = alpha.saturating_add(1);
+        } else if ch.is_alphabetic() {
+            alpha = alpha.saturating_add(1);
+        }
+    }
+    if alpha > 0 && han.saturating_mul(100) >= alpha.saturating_mul(15) {
+        return false;
+    }
+    latin >= 12
+}
+
+fn needs_translation(paragraph: &str, target_language: &str) -> bool {
+    match target_language {
+        "ko" => needs_korean_translation(paragraph),
+        "zh-CN" => needs_chinese_translation(paragraph),
+        _ => false,
+    }
+}
+
+fn translation_target(language: &str) -> Option<&'static str> {
+    match normalize_language(language).as_str() {
+        "ko" => Some("ko"),
+        "zh" => Some("zh-CN"),
+        _ => None,
+    }
 }
 
 fn mask_inline_code(paragraph: &str) -> (Cow<'_, str>, Vec<&str>) {
@@ -719,9 +800,10 @@ fn clamp_utf8_bytes(s: &mut String, max_bytes: usize) {
     s.truncate(boundary);
 }
 
-fn cache_key(paragraph: &str) -> CacheKey {
+fn cache_key(target_language: &str, paragraph: &str) -> CacheKey {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    ctx.update(b"ko\0");
+    ctx.update(target_language.as_bytes());
+    ctx.update(b"\0");
     ctx.update(paragraph.as_bytes());
     let digest = ctx.finish();
     let mut key = [0u8; 16];
@@ -862,6 +944,7 @@ impl CircuitBreaker {
 struct TranslationJob {
     key: CacheKey,
     paragraph: String,
+    target_language: &'static str,
 }
 
 struct QueueState {
@@ -1041,12 +1124,6 @@ impl ThinkingTranslator {
         lock(&self.inner.prefs).clone()
     }
 
-    /// Returns `true` when effective daemon UI language is Korean (`"ko"`).
-    #[must_use]
-    pub fn is_korean(&self) -> bool {
-        is_korean_prefs(&lock(&self.inner.prefs))
-    }
-
     /// Persists and applies updated daemon UI preferences, bumping both `prefs_revision` and
     /// `version` so mobile snapshots and poll caches invalidate promptly.
     pub fn set_ui_prefs(&self, prefs: UiPrefs) -> io::Result<UiPrefs> {
@@ -1075,11 +1152,11 @@ impl ThinkingTranslator {
         self.inner.prefs_revision.load(Ordering::Acquire)
     }
 
-    /// Returns `true` when Korean thinking translation is currently enabled.
+    /// Returns `true` when Korean or Chinese thinking translation is currently enabled.
     #[must_use]
     pub fn is_translation_active(&self) -> bool {
         let prefs = self.ui_prefs();
-        is_korean_prefs(&prefs) && prefs.translate_thinking
+        translation_target(&prefs.language).is_some() && prefs.translate_thinking
     }
 
     /// Returns the last translator [`Self::version`] at which a background translation
@@ -1093,13 +1170,12 @@ impl ThinkingTranslator {
     }
 
     /// Pure in-memory cache lookup for `text` that never enqueues background translation jobs.
-    /// Returns `Some(translated)` only when Korean translation is active and at least one
-    /// eligible paragraph hits the LRU cache.
+    /// Returns a translated value only when the active target language has an eligible cache hit.
     #[must_use]
     pub fn translate_cached_only(&self, text: &str) -> Option<String> {
-        if text.is_empty() || !self.is_translation_active() {
-            return None;
-        }
+        let prefs = self.ui_prefs();
+        let target_language =
+            translation_target(&prefs.language).filter(|_| prefs.translate_thinking)?;
         let segments = split_segments(text);
         if segments.is_empty() {
             return None;
@@ -1110,10 +1186,10 @@ impl ThinkingTranslator {
             match *seg {
                 TextSegment::Verbatim(s) | TextSegment::CodeFence(s) => assembled.push_str(s),
                 TextSegment::Paragraph(para) => {
-                    if needs_korean_translation(para) {
-                        let key = cache_key(para);
-                        if let Some(korean) = lock(&self.inner.cache).get(&key) {
-                            assembled.push_str(&korean);
+                    if needs_translation(para, target_language) {
+                        let key = cache_key(target_language, para);
+                        if let Some(translated) = lock(&self.inner.cache).get(&key) {
+                            assembled.push_str(&translated);
                             translated_any = true;
                         } else {
                             assembled.push_str(para);
@@ -1131,11 +1207,10 @@ impl ThinkingTranslator {
         Some(assembled)
     }
 
-    /// Non-blocking paragraph-level Korean translator for thinking text.
+    /// Non-blocking paragraph-level thinking translator for Korean or Simplified Chinese.
     ///
-    /// Returns `Some(translated)` only when `language == "ko"`, `translate_thinking == true`, and
-    /// at least one eligible paragraph hit the LRU cache; enqueues uncached eligible paragraphs
-    /// onto the bounded background worker pool without blocking.
+    /// Returns `Some(translated)` only when a supported target language is active and at least one
+    /// eligible paragraph hit the LRU cache; uncached paragraphs are enqueued without blocking.
     #[must_use]
     pub fn translate_or_enqueue(&self, text: &str, is_streaming: bool) -> Option<String> {
         self.translate_or_enqueue_for_session(None, text, is_streaming)
@@ -1154,9 +1229,8 @@ impl ThinkingTranslator {
             return None;
         }
         let prefs = self.ui_prefs();
-        if !is_korean_prefs(&prefs) || !prefs.translate_thinking {
-            return None;
-        }
+        let target_language =
+            translation_target(&prefs.language).filter(|_| prefs.translate_thinking)?;
         let segments = split_segments(text);
         if segments.is_empty() {
             return None;
@@ -1190,11 +1264,11 @@ impl ThinkingTranslator {
                     } else {
                         true
                     };
-                    if eligible && needs_korean_translation(para) {
-                        let key = cache_key(para);
+                    if eligible && needs_translation(para, target_language) {
+                        let key = cache_key(target_language, para);
                         let hit = lock(&self.inner.cache).get(&key);
-                        if let Some(korean) = hit {
-                            assembled.push_str(&korean);
+                        if let Some(translated) = hit {
+                            assembled.push_str(&translated);
                             translated_any = true;
                         } else {
                             assembled.push_str(para);
@@ -1208,7 +1282,7 @@ impl ThinkingTranslator {
         }
 
         if !misses.is_empty() {
-            self.enqueue_misses(session_id, misses);
+            self.enqueue_misses(session_id, target_language, misses);
         }
 
         if !translated_any {
@@ -1231,7 +1305,7 @@ impl ThinkingTranslator {
             return false;
         }
         let prefs = self.ui_prefs();
-        if !is_korean_prefs(&prefs) || !prefs.translate_thinking {
+        if translation_target(&prefs.language).is_none() || !prefs.translate_thinking {
             return false;
         }
         let mut used_bytes = 0usize;
@@ -1254,7 +1328,12 @@ impl ThinkingTranslator {
         any_translated
     }
 
-    fn enqueue_misses(&self, session_id: Option<SessionId>, misses: Vec<(CacheKey, String)>) {
+    fn enqueue_misses(
+        &self,
+        session_id: Option<SessionId>,
+        target_language: &'static str,
+        misses: Vec<(CacheKey, String)>,
+    ) {
         #[cfg(test)]
         if matches!(&*lock(&self.inner.endpoint), TranslatorEndpoint::Disabled) {
             return;
@@ -1279,7 +1358,11 @@ impl ThinkingTranslator {
                 }
                 q.in_flight.insert(key);
                 q.add_waiter(key, session_id);
-                q.queue.push_back(TranslationJob { key, paragraph });
+                q.queue.push_back(TranslationJob {
+                    key,
+                    paragraph,
+                    target_language,
+                });
                 pushed_any = true;
             }
             if pushed_any {
@@ -1334,7 +1417,9 @@ impl ThinkingTranslator {
 
     #[cfg(test)]
     pub fn insert_cached_for_test(&self, paragraph: &str, translated: &str) {
-        lock(&self.inner.cache).insert(cache_key(paragraph), translated.to_owned());
+        let target_language = translation_target(&self.ui_prefs().language).unwrap_or("ko");
+        lock(&self.inner.cache)
+            .insert(cache_key(target_language, paragraph), translated.to_owned());
         self.inner.version.fetch_add(1, Ordering::Release);
     }
 
@@ -1379,7 +1464,7 @@ fn worker_loop(inner: &TranslatorInner) {
             released: false,
         };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            translate_paragraph_via_http(inner, &job.paragraph)
+            translate_paragraph_via_http(inner, &job.paragraph, job.target_language)
         }));
         match outcome {
             Ok(Some(translated)) => {
@@ -1425,7 +1510,11 @@ fn worker_loop(inner: &TranslatorInner) {
     }
 }
 
-fn translate_paragraph_via_http(inner: &TranslatorInner, paragraph: &str) -> Option<String> {
+fn translate_paragraph_via_http(
+    inner: &TranslatorInner,
+    paragraph: &str,
+    target_language: &str,
+) -> Option<String> {
     if lock(&inner.circuit).is_open() {
         return None;
     }
@@ -1447,7 +1536,7 @@ fn translate_paragraph_via_http(inner: &TranslatorInner, paragraph: &str) -> Opt
             return None;
         }
         let encoded_q = http_client::percent_encode(chunk);
-        let url = format!("{base_url}?client=gtx&sl=auto&tl=ko&dt=t&q={encoded_q}");
+        let url = format!("{base_url}?client=gtx&sl=auto&tl={target_language}&dt=t&q={encoded_q}");
         let req = HttpRequest::get(url)
             .with_header("User-Agent", "Krill/1.0")
             .with_header("Accept", "application/json")
@@ -1506,6 +1595,7 @@ mod tests {
     struct MockTranslateServer {
         base_url: String,
         requests: Arc<AtomicUsize>,
+        targets: Arc<Mutex<Vec<String>>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         handle: Option<JoinHandle<()>>,
     }
@@ -1519,8 +1609,10 @@ mod tests {
             listener.set_nonblocking(true).ok();
             let addr = listener.local_addr().expect("local addr");
             let requests = Arc::new(AtomicUsize::new(0));
+            let targets = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let req_clone = Arc::clone(&requests);
+            let targets_clone = Arc::clone(&targets);
             let stop_clone = Arc::clone(&stop);
             let handler = Arc::new(handler);
 
@@ -1537,11 +1629,18 @@ mod tests {
                             let first_line = req_text.lines().next().unwrap_or_default();
                             let target = first_line.split_whitespace().nth(1).unwrap_or_default();
                             let query = target.split_once('?').map_or("", |(_, q)| q);
-                            let q_param = http_client::parse_query_params(query)
-                                .into_iter()
+                            let params = http_client::parse_query_params(query);
+                            let q_param = params
+                                .iter()
                                 .find(|(k, _)| k == "q")
-                                .map(|(_, v)| v)
+                                .map(|(_, v)| v.clone())
                                 .unwrap_or_default();
+                            let target_language = params
+                                .iter()
+                                .find(|(k, _)| k == "tl")
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default();
+                            lock(&targets_clone).push(target_language);
                             let count = req_clone.fetch_add(1, Ordering::SeqCst) + 1;
                             let (status, body) = handler(&q_param, count);
                             let reason = if status == 200 { "OK" } else { "ERR" };
@@ -1563,6 +1662,7 @@ mod tests {
             Self {
                 base_url: format!("http://{addr}/translate_a/single"),
                 requests,
+                targets,
                 stop,
                 handle: Some(handle),
             }
@@ -1570,6 +1670,10 @@ mod tests {
 
         fn request_count(&self) -> usize {
             self.requests.load(Ordering::SeqCst)
+        }
+
+        fn targets(&self) -> Vec<String> {
+            lock(&self.targets).clone()
         }
     }
 
@@ -1646,6 +1750,26 @@ mod tests {
     }
 
     #[test]
+    fn needs_chinese_translation_gates_han_short_code_and_urls() {
+        assert!(!needs_chinese_translation(
+            "这段推理已经用简体中文完整写好了。"
+        ));
+        assert!(!needs_chinese_translation(
+            "查看 `crates/krilld/src/registry.rs` 中的配置。"
+        ));
+        assert!(!needs_chinese_translation("OK"));
+        assert!(!needs_chinese_translation(
+            "Read https://example.com/very/long/path/with/many/words now."
+        ));
+        assert!(needs_chinese_translation(
+            "Let's inspect the daemon registry and check how bot state snapshots are constructed."
+        ));
+        assert!(!needs_chinese_translation(
+            "请检查 daemon registry 的配置状态。"
+        ));
+    }
+
+    #[test]
     fn segment_splitter_preserves_exact_text_and_code_fences() {
         let input = "First paragraph line one.\nFirst paragraph line two.\n\n```rust\nfn main() {\n    println!(\"Leave code untouched\");\n}\n```\n\nSecond paragraph after code.\n\n~~~sh\necho \"hello world from shell\"\n~~~";
         let segments = split_segments(input);
@@ -1714,6 +1838,21 @@ mod tests {
         assert_eq!(reloaded.language, "en");
         assert!(!reloaded.translate_thinking);
 
+        let zh_dir = temp_dir("ui-prefs-zh");
+        fs::write(zh_dir.join("settings.toml"), "language = \"zh-CN\"\n").unwrap();
+        assert_eq!(load_or_seed_ui_prefs(Some(&zh_dir)).language, "zh");
+        let zh_translator = ThinkingTranslator::new(Some(zh_dir.clone()));
+        let accepted_zh = zh_translator
+            .set_ui_prefs(UiPrefs {
+                language: parse_rpc_language("zh-Hans").unwrap(),
+                translate_thinking: false,
+            })
+            .unwrap();
+        assert_eq!(accepted_zh.language, "zh");
+        let zh_reloaded = load_or_seed_ui_prefs(Some(&zh_dir));
+        assert_eq!(zh_reloaded.language, "zh");
+        assert!(!zh_reloaded.translate_thinking);
+
         // Locale fallback helper.
         assert_eq!(
             language_from_locale_vars(Some("ko_KR.UTF-8"), None, Some("en_US.UTF-8")),
@@ -1727,11 +1866,36 @@ mod tests {
             language_from_locale_vars(None, Some("ko.UTF-8"), None),
             "ko"
         );
+        assert_eq!(
+            language_from_locale_vars(Some("zh_CN.UTF-8"), None, Some("en_US.UTF-8")),
+            "zh"
+        );
+        assert_eq!(language_from_locale_vars(None, Some("zh-Hans"), None), "zh");
+        assert_eq!(language_from_locale_vars(Some("zh-TW"), None, None), "");
         assert_eq!(language_from_locale_vars(None, None, None), "");
 
         // RPC language validation.
         assert_eq!(parse_rpc_language("ko").unwrap(), "ko");
         assert_eq!(parse_rpc_language("KO-kr").unwrap(), "ko");
+        assert_eq!(parse_rpc_language("zh").unwrap(), "zh");
+        assert_eq!(parse_rpc_language("zh-CN").unwrap(), "zh");
+        assert_eq!(parse_rpc_language("zh-Hans").unwrap(), "zh");
+        assert_eq!(parse_rpc_language("zh-Hans-CN").unwrap(), "zh");
+        assert_eq!(parse_rpc_language("zh_CN.UTF-8").unwrap(), "zh");
+        assert!(parse_rpc_language("zh-Hant").is_err());
+        assert!(parse_rpc_language("zh-TW").is_err());
+        assert!(parse_rpc_language("zh-HK").is_err());
+        assert_eq!(normalize_language("zh-Hant"), "");
+        assert_eq!(normalize_language("zh-TW"), "");
+        // Matches the desktop resolver: any Simplified subtag selects zh; Traditional subtags win.
+        assert_eq!(parse_rpc_language("zh-Hans-SG").unwrap(), "zh");
+        assert_eq!(parse_rpc_language("zh-SG").unwrap(), "zh");
+        assert_eq!(normalize_language("zh_Hans_SG.UTF-8"), "zh");
+        assert_eq!(normalize_language("zh-Hant-CN"), "");
+        assert_eq!(normalize_language("zh-Hans-TW"), "");
+        assert_eq!(normalize_language("zh-HK"), "");
+        assert_eq!(normalize_language("zh-MO"), "");
+        assert_eq!(normalize_language("zh-yue"), "");
         assert_eq!(parse_rpc_language("en").unwrap(), "en");
         assert_eq!(parse_rpc_language("").unwrap(), "");
         assert_eq!(parse_rpc_language("system").unwrap(), "");
@@ -1739,6 +1903,7 @@ mod tests {
         assert!(parse_rpc_language("ko\n").is_err());
 
         fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&zh_dir).ok();
     }
 
     #[test]
@@ -1769,10 +1934,14 @@ mod tests {
     #[test]
     fn lru_cache_enforces_entry_and_byte_caps() {
         let mut cache = BoundedLruCache::new(3, 1024);
-        let k1 = cache_key("one");
-        let k2 = cache_key("two");
-        let k3 = cache_key("three");
-        let k4 = cache_key("four");
+        let k1 = cache_key("ko", "one");
+        let k2 = cache_key("ko", "two");
+        let k3 = cache_key("ko", "three");
+        let k4 = cache_key("ko", "four");
+        assert_ne!(
+            cache_key("ko", "same text"),
+            cache_key("zh-CN", "same text")
+        );
         cache.insert(k1, "하나".to_owned());
         cache.insert(k2, "둘".to_owned());
         cache.insert(k3, "셋".to_owned());
@@ -1873,6 +2042,47 @@ mod tests {
         assert_eq!(translator.translate_or_enqueue(input, false), None);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn chinese_translation_uses_simplified_chinese_target_and_cache() {
+        let server =
+            MockTranslateServer::start(|q, _| (200, google_json_for(&format!("[简体中文] {q}"))));
+        let translator = ThinkingTranslator::with_http_endpoint(
+            None,
+            server.base_url.clone(),
+            SsrfPolicy::AllowLoopback,
+        );
+        translator
+            .set_ui_prefs(UiPrefs {
+                language: "zh-Hans".to_owned(),
+                translate_thinking: true,
+            })
+            .unwrap();
+
+        let text = "Let's inspect the daemon registry and verify the translated reasoning cache.";
+        let version_before = translator.version();
+        assert_eq!(translator.translate_or_enqueue(text, false), None);
+        assert!(wait_for_version(
+            &translator,
+            version_before + 1,
+            Duration::from_secs(2)
+        ));
+        assert_eq!(server.request_count(), 1);
+        assert_eq!(server.targets(), vec!["zh-CN"]);
+        let translated = translator
+            .translate_or_enqueue(text, false)
+            .expect("translated Chinese cache hit");
+        assert!(translated.starts_with("[简体中文]"));
+
+        translator
+            .set_ui_prefs(UiPrefs {
+                language: "zh".to_owned(),
+                translate_thinking: false,
+            })
+            .unwrap();
+        assert_eq!(translator.translate_or_enqueue(text, false), None);
+        assert!(!translator.is_translation_active());
     }
 
     #[test]
@@ -2019,15 +2229,15 @@ mod tests {
     }
 
     #[test]
-    fn korean_thinking_directive_preserves_prefix_and_strip_launch_preamble() {
+    fn thinking_directives_are_idempotent_and_preserve_launch_preamble() {
         let bot = krill_proto::bots::BotConfig::new(
             krill_proto::bots::BotId::new("bot-ko").unwrap(),
-            "크릴",
+            "克里尔",
             "claude",
             1_000,
         )
         .unwrap();
-        let mut preamble = krill_proto::bots::build_session_preamble(
+        let base = krill_proto::bots::build_session_preamble(
             &bot,
             Some("Helpful assistant"),
             Some("- 2026-12-27: fact"),
@@ -2035,22 +2245,49 @@ mod tests {
             None,
             true,
         );
-        append_korean_thinking_directive(&mut preamble);
-        // Idempotent on second call.
-        let once = preamble.clone();
-        append_korean_thinking_directive(&mut preamble);
-        assert_eq!(preamble, once);
-
-        assert!(preamble.starts_with("You are 크릴, a bot that runs in Krill."));
-        assert!(preamble.contains(KOREAN_THINKING_DIRECTIVE));
-        assert_eq!(
-            krill_proto::bots::strip_launch_preamble(&preamble),
-            Some("")
+        let mut korean = base.clone();
+        append_thinking_directive(
+            &mut korean,
+            &UiPrefs {
+                language: "ko".to_owned(),
+                translate_thinking: false,
+            },
         );
-        let with_user = format!("{preamble}\n\n---\n\n오늘 배포 상태 확인해 줘");
+        let once = korean.clone();
+        append_thinking_directive(
+            &mut korean,
+            &UiPrefs {
+                language: "ko".to_owned(),
+                translate_thinking: false,
+            },
+        );
+        assert_eq!(korean, once);
+        assert!(korean.contains(KOREAN_THINKING_DIRECTIVE));
+
+        let mut chinese_disabled = base.clone();
+        let chinese_disabled_prefs = UiPrefs {
+            language: "zh".to_owned(),
+            translate_thinking: false,
+        };
+        append_thinking_directive(&mut chinese_disabled, &chinese_disabled_prefs);
+        assert!(chinese_disabled.contains(CHINESE_THINKING_DIRECTIVE));
+
+        let mut chinese = base.clone();
+        let chinese_prefs = UiPrefs {
+            language: "zh-CN".to_owned(),
+            translate_thinking: true,
+        };
+        append_thinking_directive(&mut chinese, &chinese_prefs);
+        let once = chinese.clone();
+        append_thinking_directive(&mut chinese, &chinese_prefs);
+        assert_eq!(chinese, once);
+        assert!(chinese.starts_with("You are 克里尔, a bot that runs in Krill."));
+        assert!(chinese.contains(CHINESE_THINKING_DIRECTIVE));
+        assert_eq!(krill_proto::bots::strip_launch_preamble(&chinese), Some(""));
+        let with_user = format!("{chinese}\n\n---\n\n请检查部署状态");
         assert_eq!(
             krill_proto::bots::strip_launch_preamble(&with_user),
-            Some("오늘 배포 상태 확인해 줘")
+            Some("请检查部署状态")
         );
     }
 

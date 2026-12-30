@@ -1,5 +1,5 @@
 //! 설정 검색(OWE-656). 항목별 제목(i18n 한·영 둘 다)·키워드 정적 색인에서 본문 결과 목록을 만든다.
-//! UI 언어와 상관없이 한글·영어 검색어가 모두 맞는다(Orca `settings-search.ts`와 같은 방식).
+//! 검색어와 상관없이 한국어·영어·중국어 검색어가 모두 맞는다(Orca `settings-search.ts`와 같은 방식).
 
 use super::AdminTab;
 use crate::i18n::{Language, Message, SETTINGS_SEARCH_INDEX as INDEX};
@@ -18,7 +18,7 @@ pub(super) fn search_hits(query: &str) -> Vec<(AdminTab, Message)> {
         return Vec::new();
     }
     let hit = |s: &str| s.to_lowercase().contains(&query);
-    let both = |m: Message| [Language::Ko, Language::En].map(|l| m.in_language(l));
+    let both = |m: Message| [Language::Ko, Language::En, Language::Zh].map(|l| m.in_language(l));
     let mut hits: Vec<_> = INDEX
         .iter()
         .chain(EXTRA_INDEX.iter())

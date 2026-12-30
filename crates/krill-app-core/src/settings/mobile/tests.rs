@@ -1,5 +1,26 @@
 use super::*;
 
+fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 #[test]
 fn status_only_advertises_a_bound_tailnet_backup() {
     let mut panel = Panel::new(Arc::new(|_| Err("unused".into())));
@@ -529,6 +550,11 @@ fn mobile_copy_buttons_copy_the_url_encoded_in_the_qr(cx: &mut gpui::TestAppCont
 /// 긴 설명·주소·기기 상태가 QR이나 옆 열과 겹치지 않고, QR 상자가 정사각형을 유지한다.
 #[gpui::test]
 fn mobile_page_long_details_stay_in_their_columns(cx: &mut gpui::TestAppContext) {
+    if isolate_language_test(
+        "settings::mobile::tests::mobile_page_long_details_stay_in_their_columns",
+    ) {
+        return;
+    }
     let (view, vcx) = offer_view(cx, true);
     view.update(vcx, |view, _| {
         view.mobile.backup_address = Some("100.113.52.255:65535".into());
@@ -742,6 +768,11 @@ fn relay_click_starts_desktop_sign_in_and_resumes_pairing_once(cx: &mut gpui::Te
 /// 잘리지 않고, 토글 전후 버튼·닫기 버튼 경계가 흔들리지 않으며 설정을 반전한다.
 #[gpui::test]
 fn mobile_page_sidebar_toggle_fits_without_overlap_or_shift(cx: &mut gpui::TestAppContext) {
+    if isolate_language_test(
+        "settings::mobile::tests::mobile_page_sidebar_toggle_fits_without_overlap_or_shift",
+    ) {
+        return;
+    }
     let (_view, vcx) = offer_view(cx, true);
     // 실제 앱처럼 초기 설정·언어를 먼저 적용해 첫 클릭에서 시스템 로캘 전환으로 인한
     // 일회성 폭 변화가 섞이지 않게 하고, 한·영 양쪽에서 겹침·잘림·레이아웃 이동 없음을 검증한다.

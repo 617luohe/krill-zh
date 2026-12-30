@@ -49,14 +49,14 @@ fn local(ms: u64, offset: i64) -> (i64, CivilTime, usize) {
     (day, civil, weekday)
 }
 
-/// `8:00 PM` (`8 PM` on the hour when `short`); Korean `오후 8:00` / `오후 8시`.
+/// `8:00 PM` (`8 PM` on the hour when `short`); Korean `오후 8:00` / `오후 8시`, Chinese `下午 8:00` / `下午 8点`.
 fn clock_hm(hour: u8, minute: u8, short: bool, lang: Language) -> String {
     let h12 = match hour % 12 {
         0 => 12,
         h => h,
     };
-    let ampm = if hour >= 12 { text::PM } else { text::AM }.in_language(lang);
     let h_str = h12.to_string();
+    let ampm = if hour >= 12 { text::PM } else { text::AM }.in_language(lang);
     if short && minute == 0 {
         text::CLOCK_HOUR.format_in(lang, &[("ampm", ampm), ("hour", &h_str)])
     } else {
@@ -72,7 +72,7 @@ fn clock(c: &CivilTime, short: bool, lang: Language) -> String {
     clock_hm(c.hour, c.minute, short, lang)
 }
 
-/// Formats `minutes` since midnight (`9:00 AM` / `오전 9:00`) in the active language.
+/// Formats `minutes` since midnight (`9:00 AM` / `오전 9:00` / `上午 9:00`) in the active language.
 pub(super) fn clock_minutes(minutes: u32) -> String {
     let hour = u8::try_from((minutes / 60) % 24).unwrap_or(0);
     let minute = u8::try_from(minutes % 60).unwrap_or(0);
@@ -131,8 +131,8 @@ pub(super) fn upcoming_at(at: u64, now: u64) -> String {
     let lang = language();
     let time = clock(&local(at, at_offset).1, false, lang);
     match day_of(at, now, at_offset, now_offset) {
-        0 => text::TODAY_AT.format(&[("time", &time)]),
-        -1 => text::TOMORROW_AT.format(&[("time", &time)]),
+        0 => text::TODAY_AT.format_in(lang, &[("time", &time)]),
+        -1 => text::TOMORROW_AT.format_in(lang, &[("time", &time)]),
         _ => wait_time_in(at, now, at_offset, now_offset, lang, true),
     }
 }
@@ -143,9 +143,9 @@ pub(super) fn ran_text(at: u64, now: u64) -> String {
     let lang = language();
     let c = local(at, at_offset).1;
     match day_of(at, now, at_offset, now_offset) {
-        0 => text::RAN_AT.format(&[("time", &clock(&c, false, lang))]),
-        1 => text::RAN_YESTERDAY.get().to_owned(),
-        _ => text::RAN_AT.format(&[("time", &month_day(&c, lang))]),
+        0 => text::RAN_AT.format_in(lang, &[("time", &clock(&c, false, lang))]),
+        1 => text::RAN_YESTERDAY.in_language(lang).to_owned(),
+        _ => text::RAN_AT.format_in(lang, &[("time", &month_day(&c, lang))]),
     }
 }
 
@@ -155,15 +155,15 @@ pub(super) fn looked_text(at: u64, now: u64) -> String {
     let lang = language();
     let c = local(at, at_offset).1;
     match day_of(at, now, at_offset, now_offset) {
-        0 => text::LOOKED.format(&[("time", &clock(&c, false, lang))]),
-        1 => text::LOOKED_YESTERDAY.format(&[("time", &clock(&c, false, lang))]),
-        _ => text::LOOKED.format(&[("time", &month_day(&c, lang))]),
+        0 => text::LOOKED.format_in(lang, &[("time", &clock(&c, false, lang))]),
+        1 => text::LOOKED_YESTERDAY.format_in(lang, &[("time", &clock(&c, false, lang))]),
+        _ => text::LOOKED.format_in(lang, &[("time", &month_day(&c, lang))]),
     }
 }
 
-/// Orca's `NativeChatMessageTimestamp` for item headers, activity rows, and comment cards:
-/// `"오전 12:07"` / `"12:07 AM"` today, `"어제 오후 9:52"` / `"Yesterday 9:52 PM"` yesterday,
-/// `"11월 20일 오후 9:52"` / `"Nov 20, 9:52 PM"` earlier.
+/// Activity timestamps for item headers, activity rows, and comment cards:
+/// English `12:07 AM`, Korean `오전 12:07`, Chinese `上午 12:07`; yesterday and earlier dates
+/// use localized catalog labels and month/day order.
 pub(super) fn activity_timestamp(at: u64, now: u64) -> String {
     activity_timestamp_with_offsets(
         at,
@@ -203,23 +203,28 @@ pub(super) fn quiet_line(
     next: Option<(&str, u64)>,
     now: u64,
 ) -> (String, Option<String>) {
+    let lang = language();
     if let Some(name) = running {
-        return (text::RUNNING_NAMED.format(&[("name", name)]), None);
+        return (text::RUNNING_NAMED.format_in(lang, &[("name", name)]), None);
     }
     let Some((name, at)) = next else {
-        return (crate::i18n::catalog::bots::BP_IDLE.get().to_owned(), None);
+        return (
+            crate::i18n::catalog::bots::BP_IDLE
+                .in_language(lang)
+                .to_owned(),
+            None,
+        );
     };
     let (at_offset, now_offset) = (local_offset_secs(at), local_offset_secs(now));
-    let lang = language();
     let time = clock(&local(at, at_offset).1, false, lang);
     let when = match day_of(at, now, at_offset, now_offset) {
         0 => time,
-        -1 => text::TOMORROW_LOWER.format(&[("time", &time)]),
+        -1 => text::TOMORROW_LOWER.format_in(lang, &[("time", &time)]),
         _ => wait_time_in(at, now, at_offset, now_offset, lang, true),
     };
     (
-        text::IDLE_NEXT.format(&[("when", &when), ("name", name)]),
-        Some(text::NEXT_AT.format(&[("when", &when)])),
+        text::IDLE_NEXT.format_in(lang, &[("when", &when), ("name", name)]),
+        Some(text::NEXT_AT.format_in(lang, &[("when", &when)])),
     )
 }
 
@@ -324,6 +329,38 @@ mod tests {
     }
 
     #[test]
+    fn chinese_time_output_uses_localized_calendar_and_clock_parts() {
+        let zh = Language::Zh;
+        let at = |hour, minute| CivilTime {
+            year: 2026,
+            month: 12,
+            day: 3,
+            hour,
+            minute,
+            second: 0,
+        };
+        let clock = clock(&at(20, 0), true, zh);
+        assert!(clock.contains("下午") && clock.contains('8'), "{clock}");
+
+        let next_day = wait_time_in(MON_8PM + DAY_MS, MON_8PM, 0, 0, zh, true);
+        assert!(
+            next_day.contains("周二") && next_day.contains("下午"),
+            "{next_day}"
+        );
+        let later_date = wait_time_in(MON_8PM + 10 * DAY_MS, MON_8PM, 0, 0, zh, true);
+        assert!(
+            later_date.contains("12月") && later_date.contains("3日"),
+            "{later_date}"
+        );
+
+        let yesterday = activity_timestamp_with_offsets(MON_8PM, MON_8PM + DAY_MS, 0, 0, zh);
+        assert!(
+            yesterday.contains("昨天") && yesterday.contains("下午"),
+            "{yesterday}"
+        );
+    }
+
+    #[test]
     fn every_text_handles_sub_hour_minutes_hours_and_days() {
         let cases: &[(u64, &str, &str)] = &[
             (0, "every minute", "1분마다"),
@@ -341,5 +378,7 @@ mod tests {
             assert_eq!(every_text_in(secs, Language::En), en, "secs={secs} En");
             assert_eq!(every_text_in(secs, Language::Ko), ko, "secs={secs} Ko");
         }
+        let zh = every_text_in(300, Language::Zh);
+        assert!(zh.contains('5') && zh.contains("分钟"), "{zh}");
     }
 }

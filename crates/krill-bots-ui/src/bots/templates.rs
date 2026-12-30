@@ -15,10 +15,7 @@ use krill_proto::bots::{
 };
 
 use super::avatar;
-use crate::i18n::{
-    self, Language, bot_skill_ko, bot_template_event_ko, bot_template_ko, bot_template_schedule_ko,
-    catalog::bot_misc_ux as misc_text, catalog::bots as text,
-};
+use crate::i18n::{self, Language, catalog::bot_misc_ux as misc_text, catalog::bots as text};
 use crate::ui;
 
 /// Orca `w-[min(1080px,100vw-2rem)] h-[min(780px,100vh-2rem)]`.
@@ -35,43 +32,31 @@ pub enum Event {
     Close,
 }
 
-fn is_korean() -> bool {
-    i18n::language() == Language::Ko
-}
-
 #[must_use]
 pub fn localized_template_name(tpl: &BotTemplate) -> &'static str {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.name;
-    }
-    tpl.name
+    i18n::bot_template(tpl.id, i18n::language()).map_or(tpl.name, |copy| copy.name)
 }
 
-/// Returns the localized description for `lang`: when `lang == Language::Ko` and `raw` matches a
-/// stock built-in template's English description, returns its Korean description without mutating
-/// user-edited custom descriptions (`B-02`).
+/// Returns the localized description for a stock built-in template while preserving a user's
+/// custom description unchanged (`B-02`).
 #[must_use]
 pub fn localized_bot_description_for_lang(raw: &str, lang: Language) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    if lang == Language::Ko
-        && let Some(tpl) = BUILTIN_BOT_TEMPLATES
-            .iter()
-            .find(|t| t.description.trim() == trimmed)
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.description.to_owned();
-    }
-    trimmed.to_owned()
+    let Some(tpl) = BUILTIN_BOT_TEMPLATES
+        .iter()
+        .find(|t| t.description.trim() == trimmed)
+    else {
+        return trimmed.to_owned();
+    };
+    i18n::bot_template(tpl.id, lang)
+        .map(|copy| copy.description.to_owned())
+        .unwrap_or_else(|| trimmed.to_owned())
 }
 
-/// Returns the Korean localized description when locale is `ko` and `raw` matches a stock
-/// built-in template's English description; user-edited custom descriptions pass through intact
-/// (`B-02`).
+/// Returns the localized stock description; user-edited custom descriptions pass through intact.
 #[must_use]
 pub fn localized_bot_description(raw: &str) -> String {
     localized_bot_description_for_lang(raw, i18n::language())
@@ -79,52 +64,33 @@ pub fn localized_bot_description(raw: &str) -> String {
 
 #[must_use]
 pub fn localized_template_description(tpl: &BotTemplate) -> &'static str {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.description;
-    }
-    tpl.description
+    i18n::bot_template(tpl.id, i18n::language()).map_or(tpl.description, |copy| copy.description)
 }
 
 #[must_use]
 pub fn localized_template_first_chat(tpl: &BotTemplate) -> &'static str {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.first_chat;
-    }
-    tpl.first_chat
+    i18n::bot_template(tpl.id, i18n::language()).map_or(tpl.first_chat, |copy| copy.first_chat)
 }
 
 #[must_use]
 pub fn localized_template_watches(tpl: &BotTemplate, fallback: Option<String>) -> Option<String> {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return Some(ko.watches.to_owned());
-    }
-    fallback
+    i18n::bot_template(tpl.id, i18n::language())
+        .map(|copy| copy.watches.to_owned())
+        .or(fallback)
 }
 
 #[must_use]
 pub fn localized_template_does(tpl: &BotTemplate, fallback: Option<String>) -> Option<String> {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return Some(ko.does.to_owned());
-    }
-    fallback
+    i18n::bot_template(tpl.id, i18n::language())
+        .map(|copy| copy.does.to_owned())
+        .or(fallback)
 }
 
 #[must_use]
 pub fn localized_template_reports(tpl: &BotTemplate, fallback: Option<String>) -> Option<String> {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return Some(ko.reports.to_owned());
-    }
-    fallback
+    i18n::bot_template(tpl.id, i18n::language())
+        .map(|copy| copy.reports.to_owned())
+        .or(fallback)
 }
 
 /// Renders `watches`, `does`, and `reports` as localized prose for `NewBot`'s Identity box.
@@ -134,7 +100,16 @@ pub fn localized_proposal_identity(
     does: Option<&str>,
     reports: Option<&str>,
 ) -> String {
-    if !is_korean() {
+    localized_proposal_identity_for_lang(watches, does, reports, i18n::language())
+}
+
+fn localized_proposal_identity_for_lang(
+    watches: Option<&str>,
+    does: Option<&str>,
+    reports: Option<&str>,
+    language: Language,
+) -> String {
+    if language == Language::En {
         return krill_proto::bots::proposal_identity(watches, does, reports);
     }
     let clean = |opt: Option<&str>| -> Option<String> {
@@ -142,43 +117,49 @@ pub fn localized_proposal_identity(
         (!s.is_empty()).then_some(s)
     };
     let finish = |s: &str| -> String {
-        if s.ends_with(['.', '!', '?']) {
+        if s.ends_with(['.', '!', '?', '。', '！', '？']) {
             s.to_owned()
+        } else if language == Language::Zh {
+            format!("{s}。")
         } else {
             format!("{s}.")
         }
     };
+    let label_separator = if language == Language::Zh {
+        "："
+    } else {
+        ": "
+    };
     let mut parts = Vec::with_capacity(3);
     if let Some(w) = clean(watches) {
-        parts.push(finish(&format!("{}: {w}", text::NB_WATCHES.get())));
+        parts.push(finish(&format!(
+            "{}{label_separator}{w}",
+            super::i18n::IDENTITY_WATCHES_LABEL.in_language(language)
+        )));
     }
     if let Some(d) = clean(does) {
         parts.push(finish(&d));
     }
     if let Some(r) = clean(reports) {
-        parts.push(finish(&format!("{}: {r}", text::NB_REPORTS.get())));
+        parts.push(finish(&format!(
+            "{}{label_separator}{r}",
+            super::i18n::IDENTITY_REPORTS_LABEL.in_language(language)
+        )));
     }
-    parts.join(" ")
+    let joiner = if language == Language::Zh { "" } else { " " };
+    parts.join(joiner)
 }
 
 #[must_use]
 pub fn localized_template_needs_setup(tpl: &BotTemplate) -> Option<&'static str> {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.needs_setup.or(tpl.needs_setup);
-    }
-    tpl.needs_setup
+    i18n::bot_template(tpl.id, i18n::language())
+        .and_then(|copy| copy.needs_setup)
+        .or(tpl.needs_setup)
 }
 
 #[must_use]
 pub fn localized_template_examples(tpl: &BotTemplate) -> [&'static str; 2] {
-    if is_korean()
-        && let Some(ko) = bot_template_ko(tpl.id)
-    {
-        return ko.examples;
-    }
-    tpl.example
+    i18n::bot_template(tpl.id, i18n::language()).map_or(tpl.example, |copy| copy.examples)
 }
 
 #[must_use]
@@ -186,46 +167,29 @@ pub fn localized_schedule(
     tpl_id: &str,
     sched: &BotTemplateSchedule,
 ) -> (&'static str, &'static str) {
-    if is_korean()
-        && let Some(ko) = bot_template_schedule_ko(tpl_id, sched.id)
-    {
-        return ko;
-    }
-    (sched.when, sched.what)
+    i18n::bot_template_schedule(tpl_id, sched.id, i18n::language())
+        .unwrap_or((sched.when, sched.what))
 }
 
 #[must_use]
 pub fn localized_event_name(tpl_id: &str, ev: &BotTemplateEvent) -> &'static str {
-    if is_korean()
-        && let Some(ko) = bot_template_event_ko(tpl_id, ev.id)
-    {
-        return ko;
-    }
-    ev.name
+    i18n::bot_template_event(tpl_id, ev.id, i18n::language()).unwrap_or(ev.name)
 }
 
 #[must_use]
 pub fn localized_skill_title(skill_id: &str) -> String {
-    if is_korean()
-        && let Some((title, _)) = bot_skill_ko(skill_id)
-    {
-        return format!("{title} ({skill_id})");
-    }
-    skill_id.to_owned()
+    i18n::bot_skill(skill_id, i18n::language())
+        .map(|(title, _)| format!("{title} ({skill_id})"))
+        .unwrap_or_else(|| skill_id.to_owned())
 }
 
 #[must_use]
 pub fn localized_skill_description(skill_id: &str, fallback: &'static str) -> &'static str {
-    if is_korean()
-        && let Some((_, desc)) = bot_skill_ko(skill_id)
-    {
-        return desc;
-    }
-    fallback
+    i18n::bot_skill(skill_id, i18n::language()).map_or(fallback, |(_, desc)| desc)
 }
 
 /// Templates matching `category` and every word of `query` (name, line, category, connectors,
-/// skills, id — both English and Korean), in catalog order.
+/// skills, id, and English, Korean, or Chinese template text), in catalog order.
 #[must_use]
 pub fn filter_templates(
     category: Option<BotTemplateCategory>,
@@ -246,11 +210,13 @@ pub fn filter_templates(
                 tpl.id,
                 category_label(tpl.category)
             );
-            if let Some(ko) = bot_template_ko(tpl.id) {
-                hay.push(' ');
-                hay.push_str(ko.name);
-                hay.push(' ');
-                hay.push_str(ko.description);
+            for language in [Language::Ko, Language::Zh] {
+                if let Some(copy) = i18n::bot_template(tpl.id, language) {
+                    hay.push(' ');
+                    hay.push_str(copy.name);
+                    hay.push(' ');
+                    hay.push_str(copy.description);
+                }
             }
             for c in tpl.connectors {
                 hay.push(' ');
@@ -259,9 +225,11 @@ pub fn filter_templates(
             for s in tpl.skills {
                 hay.push(' ');
                 hay.push_str(s);
-                if let Some((title, _)) = bot_skill_ko(s) {
-                    hay.push(' ');
-                    hay.push_str(title);
+                for language in [Language::Ko, Language::Zh] {
+                    if let Some((title, _)) = i18n::bot_skill(s, language) {
+                        hay.push(' ');
+                        hay.push_str(title);
+                    }
                 }
             }
             let hay = hay.to_lowercase();
@@ -1273,16 +1241,16 @@ mod tests {
     }
 
     #[test]
-    fn all_builtin_templates_have_korean_translations_and_search() {
+    fn builtin_template_localization_has_korean_and_simplified_chinese_coverage() {
         for tpl in BUILTIN_BOT_TEMPLATES {
             assert!(
-                bot_template_ko(tpl.id).is_some(),
+                i18n::bot_template(tpl.id, Language::Ko).is_some(),
                 "missing Korean translation for template {}",
                 tpl.id
             );
             for sched in tpl.schedules {
                 assert!(
-                    bot_template_schedule_ko(tpl.id, sched.id).is_some(),
+                    i18n::bot_template_schedule(tpl.id, sched.id, Language::Ko).is_some(),
                     "missing Korean schedule translation for {}:{}",
                     tpl.id,
                     sched.id
@@ -1290,7 +1258,7 @@ mod tests {
             }
             for ev in tpl.events {
                 assert!(
-                    bot_template_event_ko(tpl.id, ev.id).is_some(),
+                    i18n::bot_template_event(tpl.id, ev.id, Language::Ko).is_some(),
                     "missing Korean event translation for {}:{}",
                     tpl.id,
                     ev.id
@@ -1298,11 +1266,12 @@ mod tests {
             }
             for skill in tpl.skills {
                 assert!(
-                    bot_skill_ko(skill).is_some(),
+                    i18n::bot_skill(skill, Language::Ko).is_some(),
                     "missing Korean skill translation for {skill}"
                 );
             }
         }
+
         assert!(
             filter_templates(None, "이메일")
                 .iter()
@@ -1312,6 +1281,17 @@ mod tests {
             filter_templates(None, "버그 조사")
                 .iter()
                 .any(|t| t.id == "bug-investigation")
+        );
+
+        let tpl = krill_proto::bots::find_bot_template("bug-investigation").unwrap();
+        let localized = i18n::bot_template(tpl.id, Language::Zh)
+            .expect("built-in template should have a Simplified Chinese translation")
+            .name;
+        assert_ne!(localized, tpl.name);
+        assert!(
+            filter_templates(None, localized)
+                .iter()
+                .any(|candidate| candidate.id == "bug-investigation")
         );
     }
 
@@ -1468,19 +1448,42 @@ mod tests {
     }
 
     #[test]
-    fn b02_stock_template_description_localizes_in_korean_without_mutating_custom_text() {
+    fn proposal_identity_uses_chinese_labels_and_punctuation() {
+        assert_eq!(
+            localized_proposal_identity_for_lang(
+                Some("issues"),
+                Some("triage"),
+                Some("daily summary"),
+                Language::Zh,
+            ),
+            "关注对象：issues。triage。报告方式：daily summary。"
+        );
+    }
+
+    #[test]
+    fn stock_template_descriptions_localize_and_fallback_without_mutating_custom_text() {
         let stock_tpl = BUILTIN_BOT_TEMPLATES
             .iter()
-            .find(|t| bot_template_ko(t.id).is_some())
+            .find(|t| i18n::bot_template(t.id, Language::Ko).is_some())
             .expect("built-in template with Korean localization");
-        let ko = bot_template_ko(stock_tpl.id).unwrap();
+        let ko = i18n::bot_template(stock_tpl.id, Language::Ko).unwrap();
 
         assert_eq!(
             localized_bot_description_for_lang(stock_tpl.description, Language::Ko),
             ko.description
         );
+        let zh = i18n::bot_template(stock_tpl.id, Language::Zh)
+            .map_or(stock_tpl.description, |copy| copy.description);
+        assert_eq!(
+            localized_bot_description_for_lang(stock_tpl.description, Language::Zh),
+            zh.trim()
+        );
         assert_eq!(
             localized_bot_description_for_lang("Custom user description", Language::Ko),
+            "Custom user description"
+        );
+        assert_eq!(
+            localized_bot_description_for_lang("Custom user description", Language::Zh),
             "Custom user description"
         );
         assert_eq!(localized_bot_description_for_lang("   ", Language::Ko), "");

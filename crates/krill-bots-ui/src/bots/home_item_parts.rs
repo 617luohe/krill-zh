@@ -234,16 +234,20 @@ pub(super) fn answered_lines(item: &BotItem, ask: &BotItemEvent) -> Vec<Option<S
     answered
 }
 
-/// "changed {field}": Korean attaches the object particle to the field (`제목을 바꿈`).
+/// "changed {field}": Korean attaches the object particle to the field (`제목을 바꿈`); Chinese uses a localized suffix.
 fn changed_field_label(field: &str) -> String {
-    if crate::i18n::language() == crate::i18n::Language::Ko {
-        crate::i18n::catalog::bot_item_ux::CHANGED_FIELD.format(&[(
-            "field",
-            &crate::i18n::with_ko_particle(field, crate::i18n::KoParticle::EulReul),
-        )])
+    changed_field_label_in(field, crate::i18n::language())
+}
+
+fn changed_field_label_in(field: &str, language: crate::i18n::Language) -> String {
+    let field = if language == crate::i18n::Language::Ko {
+        crate::i18n::with_ko_particle(field, crate::i18n::KoParticle::EulReul)
     } else {
-        hm::CHANGED_FIELD.format(&[("field", field)])
-    }
+        field.to_owned()
+    };
+    super::i18n::BOT_ITEM_CHANGED_FIELD
+        .in_language(language)
+        .replace("{field}", &field)
 }
 
 /// The edit's changed fields, before and after (krilld writes `{"fields": {...}}`).
@@ -2036,6 +2040,18 @@ mod tests {
             recommended: Some(0),
             multi: false,
         }
+    }
+
+    #[test]
+    fn changed_field_label_uses_simplified_chinese_copy() {
+        assert_eq!(
+            changed_field_label_in("标题", crate::i18n::Language::Zh),
+            "标题已更改"
+        );
+        assert_eq!(
+            changed_field_label_in("title", crate::i18n::Language::En),
+            "changed title"
+        );
     }
 
     #[test]

@@ -1158,7 +1158,7 @@ impl BotsManager {
             Some(&launch_cwd),
             personal_home,
         );
-        runtime::apply_korean_thinking_directive(&mut preamble, registry.is_korean_ui());
+        runtime::apply_thinking_directive(&mut preamble, &registry.ui_prefs());
         if session.kind == BotSessionKind::Home
             && session
                 .context_boundary_id
@@ -2030,7 +2030,7 @@ impl BotsManager {
             Some(&launch_cwd),
             personal_home,
         );
-        runtime::apply_korean_thinking_directive(&mut preamble, registry.is_korean_ui());
+        runtime::apply_thinking_directive(&mut preamble, &registry.ui_prefs());
         let grant = match self.tool_relay.prepare_launch_for_bot(bot) {
             Ok(Some(g)) => Some(g),
             Ok(None) => Some(
@@ -3035,7 +3035,7 @@ impl BotsManager {
             Some(&launch_cwd),
             personal_home,
         );
-        runtime::apply_korean_thinking_directive(&mut preamble, registry.is_korean_ui());
+        runtime::apply_thinking_directive(&mut preamble, &registry.ui_prefs());
         if bot.connectors.composio.enabled {
             composio::resolve_and_register_composio_with_root(
                 &bot,

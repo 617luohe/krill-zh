@@ -328,10 +328,12 @@ const fn default_true() -> bool {
 /// Shared UI/daemon preference snapshot for effective UI language and thinking translation (Item #59).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiPrefs {
-    /// Effective UI language code (`"ko"` or `"en"`).
+    /// Effective UI language code (`"ko"`, `"en"`, or Simplified Chinese as `"zh"`/`"zh-CN"`).
+    /// The daemon normalizes accepted Chinese tags to `"zh"`; this is a string for protocol
+    /// compatibility, not a closed enum.
     #[serde(default, deserialize_with = "ui_prefs_language")]
     pub language: String,
-    /// Auto-translate non-Korean agent thinking paragraphs when language is Korean.
+    /// Auto-translate supported agent thinking paragraphs when the selected language is Korean or Simplified Chinese.
     #[serde(default = "default_true")]
     pub translate_thinking: bool,
 }

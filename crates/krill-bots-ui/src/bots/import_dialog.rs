@@ -2111,6 +2111,12 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        if crate::bots::tests::isolate_language_test(
+            "bots::import_dialog::tests::import_dialog_render_does_not_retrigger_placeholder_notifications_and_syncs_language",
+        ) {
+            return;
+        }
+
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::ui::apply(gpui_component::ThemeMode::Dark, cx);
@@ -2230,6 +2236,66 @@ mod tests {
             notify_count.load(Ordering::SeqCst),
             1,
             "subsequent sync_import_name calls after language switch must not re-notify"
+        );
+
+        vcx.update(|window, cx| {
+            crate::i18n::set_language(crate::i18n::Language::Zh, cx);
+            view.update(cx, |v, cx| {
+                v.ensure_import_dialog_inputs(window, cx);
+                v.sync_import_name(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+        vcx.read_entity(&view, |v, cx| {
+            let name_ph = v
+                .import_dialog
+                .name_input
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .presentation()
+                .placeholder()
+                .to_string();
+            let reply_ph = v
+                .import_dialog
+                .reply_input
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .presentation()
+                .placeholder()
+                .to_string();
+            let filter_ph = v
+                .import_dialog
+                .filter_input
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .presentation()
+                .placeholder()
+                .to_string();
+            assert_eq!(
+                name_ph,
+                text::NAME_PLACEHOLDER.in_language(crate::i18n::Language::Zh)
+            );
+            assert_eq!(
+                reply_ph,
+                text::REPLY_PLACEHOLDER.in_language(crate::i18n::Language::Zh)
+            );
+            assert_eq!(
+                filter_ph,
+                text::FILTER.in_language(crate::i18n::Language::Zh)
+            );
+            assert_ne!(
+                name_ph,
+                text::NAME_PLACEHOLDER.in_language(crate::i18n::Language::En),
+                "zh-CN placeholder must not silently use English fallback"
+            );
+        });
+        assert_eq!(
+            notify_count.load(Ordering::SeqCst),
+            2,
+            "zh-CN language change should update name_input placeholder exactly once"
         );
 
         cx.update(|cx| crate::i18n::set_language(orig_lang, cx));

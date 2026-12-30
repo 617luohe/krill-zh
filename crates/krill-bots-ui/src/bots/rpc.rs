@@ -924,10 +924,15 @@ pub fn bot_refusal_text(
     refusal: &krill_proto::bots::BotSessionRefusal,
     host_name: Option<&str>,
 ) -> String {
-    match crate::i18n::language() {
-        crate::i18n::Language::Ko => crate::i18n::format_bot_refusal_ko(refusal, host_name),
-        crate::i18n::Language::En => refusal.message_en(host_name),
-    }
+    bot_refusal_text_in(refusal, host_name, crate::i18n::language())
+}
+
+pub(super) fn bot_refusal_text_in(
+    refusal: &krill_proto::bots::BotSessionRefusal,
+    host_name: Option<&str>,
+    language: crate::i18n::Language,
+) -> String {
+    crate::i18n::format_bot_refusal(refusal, host_name, language)
 }
 
 /// Invokes a bot RPC call and promotes [`BotRpcResponse::Error`] and

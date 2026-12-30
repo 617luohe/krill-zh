@@ -50,13 +50,20 @@ fn tidy_every_label(every: TidyEvery) -> &'static str {
     }
 }
 
-/// "Nov 6" (or "11월 6일") for a fact's `YYYY-MM-DD`; anything else as written.
+/// "Nov 6", "11월 6일", or "11月6日" for a fact's `YYYY-MM-DD`; anything else as written.
 pub(super) fn short_date(ymd: &str) -> String {
+    short_date_in(ymd, crate::i18n::language())
+}
+
+fn short_date_in(ymd: &str, language: crate::i18n::Language) -> String {
     let mut parts = ymd.splitn(3, '-').skip(1).map(str::parse::<usize>);
-    let month = |m: usize| text::SV_MONTHS.get().split(',').nth(m.wrapping_sub(1));
+    let months = text::SV_MONTHS.in_language(language);
+    let month = |m: usize| months.split(',').nth(m.wrapping_sub(1));
     match (parts.next(), parts.next()) {
-        (Some(Ok(m)), Some(Ok(d))) if month(m).is_some() => text::SV_SHORT_DATE
-            .format(&[("mon", month(m).unwrap_or_default()), ("d", &d.to_string())]),
+        (Some(Ok(m)), Some(Ok(d))) if (1..=12).contains(&m) => text::SV_SHORT_DATE.format_in(
+            language,
+            &[("mon", month(m).unwrap_or_default()), ("d", &d.to_string())],
+        ),
         _ => ymd.to_owned(),
     }
 }
@@ -2428,6 +2435,20 @@ mod tests {
     use krill_proto::bots::{BotAccessRequest, BotAccessRequestStatus, BotId};
 
     use super::*;
+
+    #[test]
+    fn short_date_formats_each_supported_language() {
+        assert_eq!(
+            short_date_in("2026-11-06", crate::i18n::Language::En),
+            "Nov 6"
+        );
+        assert_eq!(
+            short_date_in("2026-11-06", crate::i18n::Language::Ko),
+            "11월 6일"
+        );
+        let zh = short_date_in("2026-11-06", crate::i18n::Language::Zh);
+        assert!(zh.contains("11月") && zh.contains("6日"), "{zh}");
+    }
 
     #[gpui::test]
     fn who_can_ask_page_initializes_pairing_input_directly_in_panel_mode(

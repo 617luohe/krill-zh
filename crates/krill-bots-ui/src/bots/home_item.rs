@@ -1636,7 +1636,7 @@ impl View {
     }
 
     /// Who did it, as the subject of an Activity line: Korean adds its subject particle
-    /// (`크릴이 이 항목을 추가함`, `내가 내용을 수정함`), English reads the name as is.
+    /// (`크릴이 이 항목을 추가함`, `내가 내용을 수정함`); English and Chinese use the name as is.
     pub(super) fn actor_subject(bot: &BotConfig, actor: &BotItemActor) -> String {
         if crate::i18n::language() != crate::i18n::Language::Ko {
             return Self::actor_name(bot, actor);

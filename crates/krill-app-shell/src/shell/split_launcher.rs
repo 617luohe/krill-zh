@@ -97,12 +97,14 @@ fn agent_search_alias_message(agent_id: &str) -> Message {
 }
 
 fn alias_message_matches(message: Message, query: &str) -> bool {
-    [Language::Ko, Language::En].into_iter().any(|lang| {
-        message
-            .in_language(lang)
-            .split_whitespace()
-            .any(|alias| landing_query_matches(alias, query))
-    })
+    [Language::Ko, Language::En, Language::Zh]
+        .into_iter()
+        .any(|lang| {
+            message
+                .in_language(lang)
+                .split_whitespace()
+                .any(|alias| landing_query_matches(alias, query))
+        })
 }
 
 fn split_trailing_segment(path: &Path) -> (String, String) {

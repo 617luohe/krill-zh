@@ -26,6 +26,27 @@ use super::rpc::{
 use super::templates::filter_templates;
 use super::{BadgeChanged, Close, DetailTab, OpenSession, Screen, View};
 
+pub(super) fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 #[derive(Default)]
 struct MockState {
     bots: Vec<BotConfig>,
@@ -1912,7 +1933,7 @@ fn saving_bot_settings_leaves_an_orca_background_alone(cx: &mut TestAppContext) 
 
 #[test]
 fn home_groups_items_as_orca_does() {
-    use super::home::{Group, group_of, grouped, short_age, snooze_presets};
+    use super::home::{Group, group_of, grouped, short_age_in, snooze_presets};
     let now = 1_795_341_600_000; // Sun 2026-11-22 10:00 UTC
     let at = |uid: &str, n: u64, status: BotItemStatus, ago_min: u64| {
         let mut item = sample_item("bot-1", uid, n, status);
@@ -1944,10 +1965,30 @@ fn home_groups_items_as_orca_does() {
     assert_eq!(uids(Group::Working), ["b"]);
     assert_eq!(uids(Group::Closed), ["f", "e"], "latest change first");
 
-    assert_eq!(short_age(now - 30_000, now), "now");
-    assert_eq!(short_age(now - 6 * 60_000, now), "6m");
-    assert_eq!(short_age(now - 22 * 3_600_000, now), "22h");
-    assert_eq!(short_age(now - 50 * 3_600_000, now), "2d");
+    assert_eq!(
+        short_age_in(now - 30_000, now, crate::i18n::Language::En),
+        "now"
+    );
+    assert_eq!(
+        short_age_in(now - 6 * 60_000, now, crate::i18n::Language::En),
+        "6m"
+    );
+    assert_eq!(
+        short_age_in(now - 22 * 3_600_000, now, crate::i18n::Language::En),
+        "22h"
+    );
+    assert_eq!(
+        short_age_in(now - 50 * 3_600_000, now, crate::i18n::Language::En),
+        "2d"
+    );
+    assert_eq!(
+        short_age_in(now - 6 * 60_000, now, crate::i18n::Language::Ko),
+        "6분"
+    );
+    assert_eq!(
+        short_age_in(now - 6 * 60_000, now, crate::i18n::Language::Zh),
+        "6分"
+    );
 
     // Sunday 10:00: later is 6 PM, then Monday 9 AM twice.
     let at_ms = |p: &[(String, u64); 3]| p.iter().map(|(_, at)| *at).collect::<Vec<_>>();
@@ -2909,6 +2950,10 @@ fn import_dialog_supports_picture_picker_runs_on_copy_update_and_filter_threshol
 fn new_bot_import_nudge_opens_import_and_dismisses_cleanly(cx: &mut TestAppContext) {
     use super::new_bot::{Event, HostChoice, NewBot};
     use crate::hosts::HostId;
+    if isolate_language_test("bots::tests::new_bot_import_nudge_opens_import_and_dismisses_cleanly")
+    {
+        return;
+    }
     let temp_state =
         std::env::temp_dir().join(format!("krill-bots-nudge-test-{}", std::process::id()));
     std::fs::remove_dir_all(&temp_state).ok();
@@ -3295,6 +3340,17 @@ fn bot_refusal_text_and_automation_rows_surface_specific_reasons() {
     assert!(local_msg.contains("Hermes"), "{local_msg}");
     assert!(local_msg.contains("0.20.5"), "{local_msg}");
     assert!(local_msg.contains("0.23.0"), "{local_msg}");
+
+    let zh_msg =
+        super::rpc::bot_refusal_text_in(&too_old, Some("这台电脑"), crate::i18n::Language::Zh);
+    assert!(
+        zh_msg.contains("Hermes") && zh_msg.contains("0.20.5"),
+        "{zh_msg}"
+    );
+    assert!(
+        zh_msg.contains("这台电脑") && zh_msg.contains("0.23.0"),
+        "{zh_msg}"
+    );
 
     // Paired server without a name must never be called "this computer".
     let remote_msg = super::rpc::bot_refusal_text(&too_old, None);
@@ -5342,6 +5398,11 @@ fn bots_4_and_23_korean_template_identity_long_template_edit_and_model_effort_al
     use super::new_bot::{HostChoice, NewBot};
     use crate::hosts::HostId;
     use crate::i18n::Language;
+    if isolate_language_test(
+        "bots::tests::bots_4_and_23_korean_template_identity_long_template_edit_and_model_effort_alignment",
+    ) {
+        return;
+    }
 
     // BOTS-23: effort_options_for_model aligns protocol validation (Claude Opus/Sonnet/Fable support xhigh),
     // per-model caps (Haiku & GPT-5.4 Mini cap at high, including versioned `claude-haiku-5-5`), and agy suffix handling.

@@ -20,7 +20,7 @@ fn init_settings_test(cx: &mut TestAppContext, name: &str) -> PathBuf {
     let d = dir.clone();
     cx.update(|cx| {
         gpui_component::init(cx);
-        init_at(Some(d), cx);
+        init_at_with_language(Some(d), Language::Ko, cx);
     });
     cx.run_until_parked();
     dir

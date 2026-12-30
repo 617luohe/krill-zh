@@ -342,9 +342,9 @@ fn language_switch_rebuilds_native_menus_and_keeps_the_security_check(
     // Start with the opposite of the startup locale so every iteration triggers a real
     // `i18n::Locale` change and menu rebuild regardless of host OS language.
     let order = if krill_app_core::i18n::language() == Language::En {
-        [Language::Ko, Language::En]
+        [Language::Ko, Language::En, Language::Zh]
     } else {
-        [Language::En, Language::Ko]
+        [Language::En, Language::Ko, Language::Zh]
     };
     for language in order {
         cx.update(|cx| krill_app_core::settings::set_language(language, cx));

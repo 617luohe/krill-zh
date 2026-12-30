@@ -111,12 +111,24 @@ pub struct NewBot {
     _subs: Vec<Subscription>,
 }
 
-/// Orca `#47421`: when a template bot keeps its localized template name (with optional numeric
-/// suffix like `"PR 리뷰 2"`), derive the folder slug from the English template name so folder
-/// paths stay ASCII and predictable rather than collapsing to `"bot"`.
+/// Orca `#47421`: when a template bot keeps its localized template name (with an optional numeric
+/// suffix), derive the folder slug from the English template name so paths remain stable and ASCII.
 #[must_use]
 pub fn template_bot_slug(tpl: &BotTemplate, name: &str, taken_names: &[String]) -> Option<BotSlug> {
-    let localized = super::templates::localized_template_name(tpl);
+    template_bot_slug_for_localized_name(
+        tpl,
+        super::templates::localized_template_name(tpl),
+        name,
+        taken_names,
+    )
+}
+
+fn template_bot_slug_for_localized_name(
+    tpl: &BotTemplate,
+    localized: &str,
+    name: &str,
+    taken_names: &[String],
+) -> Option<BotSlug> {
     if localized.eq_ignore_ascii_case(tpl.name) {
         return None;
     }
@@ -1925,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn template_bot_slug_keeps_english_folder_for_korean_template_names() {
+    fn template_bot_slug_keeps_english_folder_for_localized_template_names() {
         let tpl = krill_proto::bots::find_bot_template("bug-investigation").unwrap();
         if crate::i18n::language() == crate::i18n::Language::Ko {
             assert_eq!(
@@ -1942,6 +1954,31 @@ mod tests {
             );
             assert_eq!(template_bot_slug(tpl, "커스텀 이름", &[]), None);
         }
+
+        // Exercise the slug contract with a Chinese localized name independent of whether the
+        // shared catalog currently has a zh translation for this template.
+        let zh_name = "漏洞调查";
+        assert_eq!(
+            template_bot_slug_for_localized_name(tpl, zh_name, zh_name, &[])
+                .as_ref()
+                .map(BotSlug::as_str),
+            Some("bug-investigation")
+        );
+        assert_eq!(
+            template_bot_slug_for_localized_name(
+                tpl,
+                zh_name,
+                &format!("{zh_name} 2"),
+                &[zh_name.to_owned()],
+            )
+            .as_ref()
+            .map(BotSlug::as_str),
+            Some("bug-investigation-2")
+        );
+        assert_eq!(
+            template_bot_slug_for_localized_name(tpl, zh_name, "自定义名称", &[]),
+            None
+        );
     }
 
     #[gpui::test]

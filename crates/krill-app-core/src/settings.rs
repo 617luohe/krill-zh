@@ -60,6 +60,7 @@ pub enum LanguageChoice {
     System,
     Ko,
     En,
+    Zh,
 }
 
 impl LanguageChoice {
@@ -69,6 +70,7 @@ impl LanguageChoice {
             Self::System => system,
             Self::Ko => Language::Ko,
             Self::En => Language::En,
+            Self::Zh => Language::Zh,
         }
     }
 
@@ -81,20 +83,17 @@ impl LanguageChoice {
         {
             return Self::System;
         }
-        let primary = trimmed
-            .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or_default();
-        if primary.eq_ignore_ascii_case("ko") {
-            Self::Ko
-        } else if primary.eq_ignore_ascii_case("en") {
-            Self::En
-        } else {
-            tracing::warn!(
-                language = trimmed,
-                "unsupported language in settings.toml; falling back to system"
-            );
-            Self::System
+        match locale::language_from_locale_tag(Some(trimmed)) {
+            Some(Language::Ko) => Self::Ko,
+            Some(Language::En) => Self::En,
+            Some(Language::Zh) => Self::Zh,
+            None => {
+                tracing::warn!(
+                    language = trimmed,
+                    "unsupported language in settings.toml; falling back to system"
+                );
+                Self::System
+            }
         }
     }
 }
@@ -104,6 +103,7 @@ impl From<Language> for LanguageChoice {
         match language {
             Language::Ko => Self::Ko,
             Language::En => Self::En,
+            Language::Zh => Self::Zh,
         }
     }
 }
@@ -112,7 +112,7 @@ impl PartialEq<Language> for LanguageChoice {
     fn eq(&self, other: &Language) -> bool {
         matches!(
             (self, other),
-            (Self::Ko, Language::Ko) | (Self::En, Language::En)
+            (Self::Ko, Language::Ko) | (Self::En, Language::En) | (Self::Zh, Language::Zh)
         )
     }
 }
@@ -123,6 +123,7 @@ impl Serialize for LanguageChoice {
             Self::System => "system",
             Self::Ko => "ko",
             Self::En => "en",
+            Self::Zh => "zh-CN",
         })
     }
 }
@@ -808,7 +809,7 @@ impl Settings {
         self.language.resolve(system)
     }
 
-    /// Effective UI language (`"ko"` / `"en"`) and thinking-translation preference for daemon sync.
+    /// Effective UI language (`"ko"` / `"en"` / `"zh-CN"`) and thinking-translation preference for daemon sync.
     #[must_use]
     pub fn effective_ui_prefs(&self) -> krill_proto::control::UiPrefs {
         self.effective_ui_prefs_with(locale::system_language())
@@ -820,6 +821,7 @@ impl Settings {
         let language = match self.resolved_language_with(system) {
             Language::Ko => "ko",
             Language::En => "en",
+            Language::Zh => "zh-CN",
         };
         krill_proto::control::UiPrefs {
             language: language.to_owned(),
@@ -7956,6 +7958,7 @@ impl SettingsView {
                         ),
                         language_button("language-ko", text::KO.get(), LanguageChoice::Ko),
                         language_button("language-en", text::EN.get(), LanguageChoice::En),
+                        language_button("language-zh-cn", text::ZH_CN.get(), LanguageChoice::Zh),
                     ],
                 )))
                 .into_any_element(),
@@ -14608,7 +14611,7 @@ mod host_fence_tests {
         let d = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            init_at(Some(d), cx);
+            init_at_with_language(Some(d), Language::Ko, cx);
         });
         cx.run_until_parked();
 
@@ -14661,7 +14664,7 @@ mod host_fence_tests {
         let d = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            init_at(Some(d), cx);
+            init_at_with_language(Some(d), Language::Ko, cx);
         });
         cx.run_until_parked();
 
@@ -14698,7 +14701,7 @@ mod host_fence_tests {
         let d = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            init_at(Some(d), cx);
+            init_at_with_language(Some(d), Language::Ko, cx);
         });
         cx.run_until_parked();
 
@@ -14902,7 +14905,7 @@ mod host_fence_tests {
         let closed_cb = std::sync::Arc::clone(&closed);
         cx.update(|cx| {
             gpui_component::init(cx);
-            init_at(Some(d), cx);
+            init_at_with_language(Some(d), Language::Ko, cx);
             register_host(cx, move |cmd, _| {
                 if matches!(cmd, HostCommand::Close { .. }) {
                     closed_cb.store(true, std::sync::atomic::Ordering::Release);

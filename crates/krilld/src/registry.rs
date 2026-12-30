@@ -6956,12 +6956,6 @@ impl Registry {
         self.thinking_translator.ui_prefs()
     }
 
-    /// Returns `true` when the effective daemon UI language is Korean (`"ko"`).
-    #[must_use]
-    pub fn is_korean_ui(&self) -> bool {
-        self.thinking_translator.is_korean()
-    }
-
     /// Persists and applies updated daemon UI preferences.
     pub fn set_ui_prefs(&self, prefs: control::UiPrefs) -> io::Result<control::UiPrefs> {
         self.thinking_translator.set_ui_prefs(prefs)

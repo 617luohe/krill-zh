@@ -7,6 +7,27 @@ use super::*;
 
 actions!(test, [Probe]);
 
+fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 #[test]
 fn agent_status_hooks_default_on_and_fail_closed_on_unreadable_settings() {
     let dir = std::env::temp_dir().join(format!("mk-agent-hooks-{}", std::process::id()));
@@ -31,11 +52,26 @@ fn unusable_configured_terminal_font_is_logged_once_per_value() {
 }
 
 #[test]
-fn first_launch_locale_matches_korean_primary_subtag_else_english() {
+fn first_launch_locale_matches_supported_language_tags() {
     for locale in ["ko", "ko-KR", "ko_KR.UTF-8", "KO-kr", " ko@modifier "] {
         assert_eq!(
             locale::language_from_locale(Some(locale)),
             Language::Ko,
+            "{locale}"
+        );
+    }
+    for locale in [
+        "zh",
+        "zh-CN",
+        "zh_CN.UTF-8",
+        "ZH-cn",
+        "zh-Hans",
+        "zh-Hans-CN",
+        "zh_SG",
+    ] {
+        assert_eq!(
+            locale::language_from_locale(Some(locale)),
+            Language::Zh,
             "{locale}"
         );
     }
@@ -49,6 +85,9 @@ fn first_launch_locale_matches_korean_primary_subtag_else_english() {
         "POSIX",
         "korean",
         "kok-IN",
+        "zh-TW",
+        "zh-Hant-HK",
+        "zh-MO",
     ] {
         assert_eq!(
             locale::language_from_locale(Some(locale)),
@@ -74,7 +113,7 @@ proptest::proptest! {
 
 #[test]
 fn missing_language_uses_system_choice_but_saved_selection_wins() {
-    for default_language in [Language::En, Language::Ko] {
+    for default_language in [Language::En, Language::Ko, Language::Zh] {
         for body in ["", "theme = 'light'\nnotifications = false"] {
             let parsed = Settings::parse_with_language(body, default_language).unwrap();
             assert_eq!(parsed.language, LanguageChoice::System);
@@ -84,7 +123,7 @@ fn missing_language_uses_system_choice_but_saved_selection_wins() {
             );
             // Saving without explicitly choosing a language keeps `system` so future OS
             // language changes are respected instead of locking first-launch locale.
-            for later_default in [Language::Ko, Language::En] {
+            for later_default in [Language::Ko, Language::En, Language::Zh] {
                 let reparsed =
                     Settings::parse_with_language(&parsed.to_toml(), later_default).unwrap();
                 assert_eq!(reparsed, parsed);
@@ -97,6 +136,10 @@ fn missing_language_uses_system_choice_but_saved_selection_wins() {
         for (body, saved) in [
             ("language = 'en'", LanguageChoice::En),
             ("language = 'ko'", LanguageChoice::Ko),
+            ("language = 'zh-CN'", LanguageChoice::Zh),
+            ("language = 'zh_Hans_CN'", LanguageChoice::Zh),
+            ("language = 'zh'", LanguageChoice::Zh),
+            ("language = 'zh-TW'", LanguageChoice::System),
             ("language = 'en-US'", LanguageChoice::En),
             ("language = 'ko-KR'", LanguageChoice::Ko),
             ("language = 'EN'", LanguageChoice::En),
@@ -120,8 +163,13 @@ fn missing_language_uses_system_choice_but_saved_selection_wins() {
 
 #[gpui::test]
 fn first_window_uses_resolved_language_before_async_config_read(cx: &mut TestAppContext) {
+    if isolate_language_test(
+        "settings::tests::first_window_uses_resolved_language_before_async_config_read",
+    ) {
+        return;
+    }
     cx.update(gpui_component::init);
-    for language in [Language::En, Language::Ko] {
+    for language in [Language::En, Language::Ko, Language::Zh] {
         cx.update(|cx| {
             init_at_with_language(None, language, cx);
             assert_eq!(current(cx).language, LanguageChoice::System);
@@ -139,7 +187,11 @@ fn first_window_uses_resolved_language_before_async_config_read(cx: &mut TestApp
 #[test]
 fn unrelated_saved_config_edit_preserves_explicit_or_system_language() {
     let d = dir("saved-language-edit");
-    for (name, language) in [("ko", Language::Ko), ("en", Language::En)] {
+    for (name, language) in [
+        ("ko", Language::Ko),
+        ("en", Language::En),
+        ("zh-CN", Language::Zh),
+    ] {
         let body = format!("# User preference\nlanguage = '{name}'\nnotifications = true\n");
         fs::write(d.join(SETTINGS_FILE), body).unwrap();
         let (settings, _) =
@@ -147,7 +199,7 @@ fn unrelated_saved_config_edit_preserves_explicit_or_system_language() {
         assert_eq!(settings.language, language);
         let saved = fs::read_to_string(d.join(SETTINGS_FILE)).unwrap();
         assert!(saved.contains("# User preference"));
-        for later_default in [Language::Ko, Language::En] {
+        for later_default in [Language::Ko, Language::En, Language::Zh] {
             let reopened = Settings::parse_with_language(&saved, later_default).unwrap();
             assert_eq!(reopened.language, language);
             assert_eq!(reopened.resolved_language_with(later_default), language);
@@ -160,7 +212,7 @@ fn unrelated_saved_config_edit_preserves_explicit_or_system_language() {
         persist_settings_edit(&d, |settings| settings.notifications = false).unwrap();
     assert_eq!(settings.language, LanguageChoice::System);
     let saved = fs::read_to_string(d.join(SETTINGS_FILE)).unwrap();
-    for later_default in [Language::Ko, Language::En] {
+    for later_default in [Language::Ko, Language::En, Language::Zh] {
         let reopened = Settings::parse_with_language(&saved, later_default).unwrap();
         assert_eq!(reopened.language, LanguageChoice::System);
         assert_eq!(
@@ -173,6 +225,11 @@ fn unrelated_saved_config_edit_preserves_explicit_or_system_language() {
 
 #[gpui::test]
 fn language_switch_refreshes_settings_view_placeholders(cx: &mut TestAppContext) {
+    if isolate_language_test(
+        "settings::tests::language_switch_refreshes_settings_view_placeholders",
+    ) {
+        return;
+    }
     let d = dir("settings-placeholder-refresh");
     fs::write(d.join(SETTINGS_FILE), "language = 'ko'\n").unwrap();
     init(cx, &d);
@@ -187,7 +244,7 @@ fn language_switch_refreshes_settings_view_placeholders(cx: &mut TestAppContext)
         window.draw(cx).clear(cx);
     });
 
-    for language in [Language::En, Language::Ko] {
+    for language in [Language::En, Language::Ko, Language::Zh] {
         vcx.update(|_, cx| set_language(language, cx));
         vcx.run_until_parked();
         vcx.update(|window, cx| {
@@ -225,7 +282,7 @@ fn language_switch_refreshes_settings_view_placeholders(cx: &mut TestAppContext)
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
-    for language in [Language::En, Language::Ko] {
+    for language in [Language::En, Language::Ko, Language::Zh] {
         vcx.update(|_, cx| set_language(language, cx));
         vcx.run_until_parked();
         vcx.update(|window, cx| {
@@ -479,7 +536,7 @@ fn init(cx: &mut TestAppContext, d: &Path) {
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.bind_keys(defaults());
-        init_at(Some(d), cx);
+        init_at_with_language(Some(d), Language::Ko, cx);
     });
     cx.run_until_parked();
 }
@@ -2278,7 +2335,7 @@ fn accounts_empty_state_subheader_keeps_its_width(cx: &mut TestAppContext) {
 /// OWE-651 3번: 줌 "기본값" 버튼 이름이 현재 값과 같은 `100%`로 보여 중복 표시되지 않는다.
 #[test]
 fn zoom_reset_label_is_not_a_percentage() {
-    for language in [Language::Ko, Language::En] {
+    for language in [Language::Ko, Language::En, Language::Zh] {
         let label = text::RESET.in_language(language);
         assert!(!label.contains('%'), "{label}");
     }
@@ -3308,7 +3365,7 @@ fn owe799_shortcuts_categories_search_filter_and_reset_all(cx: &mut TestAppConte
             KeyBinding::new("cmd-shift-t", shell_actions::NewAgentTab, Some("Shell")),
             KeyBinding::new("cmd-b", shell_actions::ToggleSidebar, Some("Shell")),
         ]);
-        init_at(Some(d_clone), cx);
+        init_at_with_language(Some(d_clone), Language::Ko, cx);
     });
 
     let (view, vcx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
@@ -5510,8 +5567,6 @@ fn owe719_usage_window_labels_never_wrap(cx: &mut TestAppContext) {
 
     let d = dir("owe719-usage-label");
     init(cx, &d);
-    cx.update(|cx| set_language(Language::Ko, cx));
-    cx.run_until_parked();
     let (view, vcx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
     vcx.simulate_resize(size(px(1400.), px(4000.)));
     vcx.update(|_, cx| {
@@ -7975,7 +8030,6 @@ fn owe776_schedule_modal_allows_empty_optional_prompt_and_localizes_validation_e
         .to_string();
 
     init(cx, &d);
-    cx.update(|cx| crate::i18n::set_language(crate::i18n::Language::Ko, cx));
     let (view, vcx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
     vcx.simulate_resize(size(px(1400.), px(4000.)));
 
@@ -8403,11 +8457,21 @@ fn owe796_agents_tab_collapsible_catalog_and_pill_default(cx: &mut TestAppContex
 fn owe798_general_and_terminal_tabs_sections_steppers_and_subordinate_notifications_disabled(
     cx: &mut TestAppContext,
 ) {
+    if isolate_language_test(
+        "settings::tests::owe798_general_and_terminal_tabs_sections_steppers_and_subordinate_notifications_disabled",
+    ) {
+        return;
+    }
     general_terminal_controls_in_language(cx, Language::En);
 }
 
 #[gpui::test]
 fn general_and_terminal_controls_remain_clickable_in_korean(cx: &mut TestAppContext) {
+    if isolate_language_test(
+        "settings::tests::general_and_terminal_controls_remain_clickable_in_korean",
+    ) {
+        return;
+    }
     general_terminal_controls_in_language(cx, Language::Ko);
 }
 
@@ -8442,6 +8506,7 @@ fn general_terminal_controls_in_language(cx: &mut TestAppContext, language: Lang
 
     // 2. 세그먼트 선택지 좌→우 순서 검증 (한국어/English, 다크/라이트/시스템, 끄기/작업 중/항상)
     assert!(bounds(vcx, "language-ko").origin.x < bounds(vcx, "language-en").origin.x);
+    assert!(bounds(vcx, "language-en").origin.x < bounds(vcx, "language-zh-cn").origin.x);
     assert!(bounds(vcx, "theme-dark").origin.x < bounds(vcx, "theme-light").origin.x);
     assert!(bounds(vcx, "theme-light").origin.x < bounds(vcx, "theme-system").origin.x);
     vcx.update(|window, cx| {
@@ -9999,7 +10064,7 @@ fn async_old_config_read_cannot_replace_reinitialized_config(cx: &mut TestAppCon
     cx.update(|cx| {
         cx.set_global(FileIoQueue(Some(blocked)));
         reload(cx);
-        init_at(Some(new.clone()), cx);
+        init_at_with_language(Some(new.clone()), Language::Ko, cx);
     });
     cx.run_until_parked();
     release.send(()).unwrap();
@@ -11341,6 +11406,11 @@ fn settings_schedule_columns_stack_when_ui_is_zoomed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_compact_navigation_preserves_content_width_and_tabs(cx: &mut TestAppContext) {
+    if isolate_language_test(
+        "settings::tests::settings_compact_navigation_preserves_content_width_and_tabs",
+    ) {
+        return;
+    }
     let d = dir("compact-settings-layout");
     init(cx, &d);
     let (view, vcx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
@@ -13476,7 +13546,7 @@ fn translate_thinking_defaults_true_persists_and_maps_effective_ui_prefs() {
     assert!(reparsed_true.translate_thinking);
     fs::remove_dir_all(&d).ok();
 
-    // 3. `effective_ui_prefs_with` maps Ko -> "ko", En -> "en" and carries `translate_thinking`.
+    // 3. `effective_ui_prefs_with` maps Ko -> `ko`, En -> `en`, and Zh -> `zh-CN`.
     let mut s = Settings {
         language: LanguageChoice::Ko,
         translate_thinking: true,
@@ -13514,15 +13584,48 @@ fn translate_thinking_defaults_true_persists_and_maps_effective_ui_prefs() {
             translate_thinking: true,
         }
     );
+    s.language = LanguageChoice::Zh;
+    assert_eq!(
+        s.effective_ui_prefs_with(Language::En),
+        krill_proto::control::UiPrefs {
+            language: "zh-CN".to_owned(),
+            translate_thinking: true,
+        }
+    );
+    s.language = LanguageChoice::System;
+    assert_eq!(
+        s.effective_ui_prefs_with(Language::Zh),
+        krill_proto::control::UiPrefs {
+            language: "zh-CN".to_owned(),
+            translate_thinking: true,
+        }
+    );
 
-    // 4. Settings search index reaches translate_thinking in both Korean and English.
-    for query in ["번역", "생각 과정", "translate", "thinking", "reasoning"] {
+    // 4. Settings search index reaches translate_thinking in Korean, English, and Chinese.
+    for query in [
+        "번역",
+        "생각 과정",
+        "translate",
+        "thinking",
+        "reasoning",
+        "翻译",
+        "思考",
+    ] {
         assert!(
             search::search_hits(query).contains(&(
                 AdminTab::Appearance,
                 crate::i18n::catalog::settings::TRANSLATE_THINKING_TITLE,
             )),
             "missing translate_thinking search hit for `{query}`"
+        );
+    }
+    for query in ["中文", "简体中文", "chinese"] {
+        assert!(
+            search::search_hits(query).contains(&(
+                AdminTab::Appearance,
+                crate::i18n::catalog::settings::LANGUAGE,
+            )),
+            "missing language search hit for `{query}`"
         );
     }
 }
@@ -13533,8 +13636,6 @@ fn general_tab_renders_translate_thinking_switch_below_language_and_toggles(
 ) {
     let d = dir("translate-thinking-switch-ui");
     init(cx, &d);
-    cx.update(|cx| set_language(Language::Ko, cx));
-    cx.run_until_parked();
 
     let (_view, vcx) = cx.add_window_view(|_, cx| SettingsView::new(cx));
     vcx.simulate_resize(size(px(820.), px(2400.)));

@@ -1906,6 +1906,11 @@ mod tests {
                     .render_picker_inner(|v: &mut Self| &mut v.picture, true, p, window, cx)
             }
         }
+        if crate::bots::tests::isolate_language_test(
+            "bots::picture_picker::tests::picture_tile_click_focuses_prompt_and_cancel_folds_back_with_upload_reachable",
+        ) {
+            return;
+        }
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::ui::apply(gpui_component::ThemeMode::Dark, cx);
@@ -1981,6 +1986,11 @@ mod tests {
 
     #[gpui::test]
     fn select_face_cancels_generation_and_ignores_stale_errors(cx: &mut gpui::TestAppContext) {
+        if crate::bots::tests::isolate_language_test(
+            "bots::picture_picker::tests::select_face_cancels_generation_and_ignores_stale_errors",
+        ) {
+            return;
+        }
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::ui::apply(gpui_component::ThemeMode::Dark, cx);
@@ -2053,6 +2063,11 @@ mod tests {
                     .ensure_gen_input(|v| &mut v.picture, window, cx);
                 PictureState::render_gen_textarea(&inp, false, cx)
             }
+        }
+        if crate::bots::tests::isolate_language_test(
+            "bots::picture_picker::tests::gen_input_submits_only_on_plain_enter_and_inserts_newline_on_shift_enter",
+        ) {
+            return;
         }
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -2133,6 +2148,11 @@ mod tests {
             ) -> impl gpui::IntoElement {
                 gpui::div()
             }
+        }
+        if crate::bots::tests::isolate_language_test(
+            "bots::picture_picker::tests::starting_generation_during_picture_upload_clears_reading_lock",
+        ) {
+            return;
         }
         cx.update(|cx| {
             gpui_component::init(cx);

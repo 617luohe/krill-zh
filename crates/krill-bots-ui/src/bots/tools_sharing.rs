@@ -145,11 +145,15 @@ fn auth_kind_label(kind: BotMcpAuthKind) -> &'static str {
 }
 
 fn localized_mcp_app_desc(id: &str, fallback: &'static str) -> &'static str {
-    if crate::i18n::language() == crate::i18n::Language::Ko {
-        crate::i18n::bot_mcp_app_desc_ko(id).unwrap_or(fallback)
-    } else {
-        fallback
-    }
+    localized_mcp_app_desc_in(id, fallback, crate::i18n::language())
+}
+
+fn localized_mcp_app_desc_in(
+    id: &str,
+    fallback: &'static str,
+    language: crate::i18n::Language,
+) -> &'static str {
+    crate::i18n::bot_mcp_app_desc(id, language).unwrap_or(fallback)
 }
 
 fn localized_oauth_status(status: &str) -> &str {
@@ -2383,6 +2387,14 @@ mod command_line_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curated_mcp_descriptions_use_simplified_chinese() {
+        let desc =
+            localized_mcp_app_desc_in("vercel", "fallback description", crate::i18n::Language::Zh);
+        assert_ne!(desc, "fallback description");
+        assert!(desc.chars().any(|c| !c.is_ascii()), "{desc}");
+    }
 
     fn dummy_tool(id: &str, name: &str) -> BotMcpToolConfig {
         BotMcpToolConfig {

@@ -132,7 +132,7 @@ mod tests {
         let d = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            init_at(Some(d), cx);
+            crate::settings::init_at_with_language(Some(d), crate::i18n::Language::Ko, cx);
         });
         cx.run_until_parked();
 

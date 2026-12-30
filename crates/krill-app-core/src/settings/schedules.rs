@@ -1497,7 +1497,7 @@ mod command_path_tests {
         let dir_init = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            crate::settings::init_at(Some(dir_init), cx);
+            crate::settings::init_at_with_language(Some(dir_init), crate::i18n::Language::Ko, cx);
         });
         cx.run_until_parked();
 
@@ -1668,7 +1668,7 @@ mod command_path_tests {
         let dir_init = dir.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            crate::settings::init_at(Some(dir_init), cx);
+            crate::settings::init_at_with_language(Some(dir_init), crate::i18n::Language::Ko, cx);
         });
         cx.run_until_parked();
 

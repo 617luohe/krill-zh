@@ -106,10 +106,10 @@ test('all embedded mobile JS assets pass classic V8 parse, node --check, and .gz
     assert(embedded.includes(entry.replace(/^\//, '')), `sw.js SHELL entry ${entry} missing from pwa.rs`);
   }
 
-  const GZIP_BUDGET_BYTES = 492 * 1024;
+  const GZIP_BUDGET_BYTES = 512 * 1024;
   assert(
-    pwaRs.includes('<= 492 * 1024'),
-    'pwa.rs gzip budget constant must stay in sync with mobile_assets.cjs (492 * 1024)',
+    pwaRs.includes('<= 512 * 1024'),
+    'pwa.rs gzip budget constant must stay in sync with mobile_assets.cjs (512 * 1024)',
   );
   let totalGzBytes = 0;
   for (const rel of embedded) {
@@ -128,6 +128,58 @@ test('all embedded mobile JS assets pass classic V8 parse, node --check, and .gz
     totalGzBytes <= GZIP_BUDGET_BYTES,
     `embedded mobile gzip total ${totalGzBytes} exceeds budget ${GZIP_BUDGET_BYTES}`,
   );
+});
+
+test('PWA resolves zh-CN, translates keys, and persists selected language', () => {
+  const i18nSrc = fs.readFileSync(path.join(assetsDir, 'i18n.js'), 'utf8');
+  const document = { documentElement: { lang: '' } };
+  const i18nBox = vm.createContext({
+    navigator: { language: 'zh-Hans-CN', languages: ['zh-Hans-CN'] },
+    document,
+  });
+  vm.runInContext(i18nSrc, i18nBox);
+  const i18n = i18nBox.KrillMobile.i18n;
+  assert.equal(i18n.language, 'zh-CN');
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  const koBox = vm.createContext({ navigator: { language: 'ko-KR' }, document: { documentElement: { lang: '' } } });
+  vm.runInContext(i18nSrc, koBox);
+  assert.deepEqual(
+    Object.keys(i18n.dictionary),
+    Object.keys(koBox.KrillMobile.i18n.dictionary),
+    'zh-CN dictionary must cover exactly the Korean catalog keys',
+  );
+  assert(
+    Object.values(i18n.dictionary).every((value) => typeof value === 'string' && value.trim().length > 0),
+    'every zh-CN dictionary value must be a non-empty string (zhCNValues stays in lockstep with ko)',
+  );
+  assert.equal(i18n.t('Settings'), '设置');
+  assert.equal(
+    i18n.t('Translate English thinking into the selected language'),
+    '将英文思考内容翻译为所选语言',
+  );
+
+  const appSrc = fs.readFileSync(path.join(assetsDir, 'app.js'), 'utf8');
+  const savePreferences = appSrc.split('\n').find((line) => line.includes('function savePreferences('));
+  assert(savePreferences, 'app.js savePreferences helper present');
+  const storage = new Map([['krill-mobile-ui-v1', JSON.stringify({ appearance: 'light' })]]);
+  const prefsBox = vm.createContext({
+    state: { connection: { phase: 'ready' }, preferences: { language: 'system' } },
+    localStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+    },
+    applyPreferences: () => i18n.configure(prefsBox.state.preferences.language),
+    render() {},
+    showConnection() {},
+    error(error) { throw error; },
+  });
+  vm.runInContext(`${savePreferences}\nglobalThis.savePreferences = savePreferences;`, prefsBox);
+  prefsBox.savePreferences({ language: 'zh' });
+  const persisted = JSON.parse(storage.get('krill-mobile-ui-v1'));
+  assert.equal(persisted.language, 'zh');
+  assert.equal(persisted.appearance, 'light');
+  assert.equal(i18n.language, 'zh-CN');
+  assert.equal(document.documentElement.lang, 'zh-CN');
 });
 
 test('ESM parser catches duplicate LATEST_UI declaration from broken launcher.js inlining', () => {

@@ -7112,6 +7112,9 @@ fn bot_header_keeps_its_name_clear_of_the_buttons(cx: &mut TestAppContext) {
             krill_app_core::i18n::Language::Ko => {
                 "tooltip-text:chat-bot-home-banner:Weekly storefront report assistant 페이지 열기"
             }
+            krill_app_core::i18n::Language::Zh => {
+                "tooltip-text:chat-bot-home-banner:打开Weekly storefront report assistant的页面"
+            }
         };
         assert!(
             cx.debug_bounds(expected_tip).is_some(),

@@ -15,15 +15,52 @@ fn fields(template: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 #[test]
 fn catalog_has_no_missing_translations_or_mismatched_placeholders() {
+    assert_eq!(serde_json::to_string(&Language::Zh).unwrap(), "\"zh-CN\"");
+    assert_eq!(
+        serde_json::from_str::<Language>("\"zh-CN\"").unwrap(),
+        Language::Zh
+    );
     let mut ids = BTreeSet::new();
     for key in ALL.iter().chain(i18n::link_ui::ALL.iter()) {
         assert!(ids.insert(key.id), "duplicate key {}", key.id);
+        assert!(
+            key.has_translation(Language::Zh),
+            "missing built-in zh translation: {}",
+            key.id
+        );
         let ko = key.in_language(Language::Ko);
         let en = key.in_language(Language::En);
-        assert!(!ko.trim().is_empty() && !en.trim().is_empty(), "{}", key.id);
+        let zh = key.in_language(Language::Zh);
+        assert!(
+            !ko.trim().is_empty() && !en.trim().is_empty() && !zh.trim().is_empty(),
+            "{}",
+            key.id
+        );
         assert_eq!(fields(ko), fields(en), "{}", key.id);
+        assert_eq!(fields(en), fields(zh), "{}", key.id);
         // `settings.KO` is intentionally the autonym "한국어" in every language.
         if key.id != "settings.KO" {
             assert!(
@@ -70,6 +107,24 @@ fn catalog_has_no_missing_translations_or_mismatched_placeholders() {
         settings::LanguageChoice::Ko
     );
     assert_eq!(
+        settings::Settings::parse("language = 'zh-CN'")
+            .unwrap()
+            .language,
+        settings::LanguageChoice::Zh
+    );
+    assert_eq!(
+        settings::Settings::parse("language = 'zh-Hans-CN'")
+            .unwrap()
+            .language,
+        settings::LanguageChoice::Zh
+    );
+    assert_eq!(
+        settings::Settings::parse("language = 'zh-TW'")
+            .unwrap()
+            .language,
+        settings::LanguageChoice::System
+    );
+    assert_eq!(
         settings::Settings::parse("language = 'fr'")
             .unwrap()
             .language,
@@ -86,6 +141,7 @@ fn catalog_has_no_missing_translations_or_mismatched_placeholders() {
         settings::LanguageChoice::System,
         settings::LanguageChoice::Ko,
         settings::LanguageChoice::En,
+        settings::LanguageChoice::Zh,
     ] {
         let value = settings::Settings {
             language,
@@ -107,7 +163,12 @@ impl Render for Views {
 }
 
 #[gpui::test]
-fn ko_en_ko_switch_refreshes_existing_inputs_results_and_saved_settings(cx: &mut TestAppContext) {
+fn ko_en_zh_switch_refreshes_existing_inputs_results_and_saved_settings(cx: &mut TestAppContext) {
+    if isolate_language_test(
+        "i18n::ko_en_zh_switch_refreshes_existing_inputs_results_and_saved_settings",
+    ) {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("mk-i18n-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
@@ -149,7 +210,7 @@ fn ko_en_ko_switch_refreshes_existing_inputs_results_and_saved_settings(cx: &mut
     let cached_ko = catalog::shell::LAYOUT_RECOVERED
         .in_language(Language::Ko)
         .to_owned();
-    for language in [Language::En, Language::Ko] {
+    for language in [Language::En, Language::Ko, Language::Zh] {
         cx.update(|_, cx| settings::set_language(language, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -305,7 +366,10 @@ fn ko_en_ko_switch_refreshes_existing_inputs_results_and_saved_settings(cx: &mut
             );
         });
     }
-    // External edits share the same path. Invalid TOML retains the previous language.
+    std::fs::write(dir.join("settings.toml"), "language = 'zh-CN'").unwrap();
+    cx.update(|_, cx| settings::reload(cx));
+    cx.run_until_parked();
+    assert_eq!(i18n::language(), Language::Zh);
     std::fs::write(dir.join("settings.toml"), "language = 'en'").unwrap();
     cx.update(|_, cx| settings::reload(cx));
     cx.run_until_parked();
@@ -355,9 +419,14 @@ fn embedded_input_and_diff_controls_have_korean_translations_without_fallback() 
                 let en = backend
                     .translate("en", &key)
                     .unwrap_or_else(|| panic!("missing en {key}"));
+                let zh = backend
+                    .translate("zh-CN", &key)
+                    .unwrap_or_else(|| panic!("missing zh-CN {key}"));
                 assert!(!ko.is_empty());
+                assert!(!zh.is_empty());
                 assert_ne!(ko, en, "{key}");
                 assert_eq!(fields(&ko), fields(&en), "{key}");
+                assert_eq!(fields(&en), fields(&zh), "{key}");
             }
         }
     }
@@ -367,6 +436,7 @@ fn embedded_input_and_diff_controls_have_korean_translations_without_fallback() 
     );
     assert_eq!(backend.translate("ko", "Copy").as_deref(), Some("복사"));
     assert_eq!(backend.translate("en", "Copy").as_deref(), Some("Copy"));
+    assert!(backend.translate("zh-CN", "Input.Copy").is_some());
     assert_eq!(
         backend.translate("ko", "Select.placeholder").as_deref(),
         Some("선택하세요")

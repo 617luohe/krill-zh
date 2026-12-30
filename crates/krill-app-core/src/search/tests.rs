@@ -7,6 +7,27 @@ use krill_proto::search::{Direction, Hit, SearchResult, Snapshot, Source};
 
 use super::*;
 
+fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 #[test]
 fn status_formats_hit_and_empty() {
     assert_eq!(status_text(None), "");
@@ -75,6 +96,9 @@ fn incomplete_search_status_keeps_bar_and_close_bounds(cx: &mut TestAppContext) 
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().relative().child(self.0.clone())
         }
+    }
+    if isolate_language_test("search::tests::incomplete_search_status_keeps_bar_and_close_bounds") {
+        return;
     }
     cx.update(gpui_component::init);
     let original = crate::i18n::language();
@@ -365,6 +389,11 @@ fn ime_preedit_ignores_step_enter_and_escape_and_language_switch_preserves_inval
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().relative().child(self.0.clone())
         }
+    }
+    if isolate_language_test(
+        "search::tests::ime_preedit_ignores_step_enter_and_escape_and_language_switch_preserves_invalid_regex",
+    ) {
+        return;
     }
     cx.update(gpui_component::init);
     let original = crate::i18n::language();

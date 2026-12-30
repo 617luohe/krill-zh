@@ -3047,7 +3047,12 @@ async function mobileI18nAuditRegressions(){
 
  // 2. {N} placeholder parity for every key -> ko value.
  const placeholders=s=>[...String(s).matchAll(/\{(\d+)\}/g)].map(m=>m[1]).sort().join(',');
+ const loadI18n=nav=>{const doc={documentElement:{lang:''}};const box=vm.createContext({navigator:nav,document:doc});vm.runInContext(i18nSrc,box);return {I:box.KrillMobile.i18n,doc};};
  for(const [k,v] of seenKeys)assert.equal(placeholders(v),placeholders(k),`placeholder mismatch for ${JSON.stringify(k)}`);
+ const {I:zhCatalog}=loadI18n({language:'zh-CN'});
+ const zhKeys=Object.keys(zhCatalog.dictionary);
+ assert.deepEqual(zhKeys,[...seenKeys.keys()],'zh-CN has an entry for every Korean catalog key in the shared mobile catalog');
+ for(const key of zhKeys)assert.equal(placeholders(zhCatalog.dictionary[key]),placeholders(key),`zh-CN placeholder mismatch for ${JSON.stringify(key)}`);
 
  // 3. Every literal t(...)/tr(...)/translate(...)/toast(...)/Error(...) key across assets/**/*.js exists in i18n.js.
  const jsFiles=[];
@@ -3067,15 +3072,41 @@ async function mobileI18nAuditRegressions(){
  assert.deepEqual(missingLiterals,[],'every literal t/toast/Error copy key in assets/**/*.js must exist in i18n.js');
 
  // 4. configure() locale detection (ko_KR, ko-KR, en-US, navigator.languages), Object.hasOwn guard, autonyms & helpers.
- const loadI18n=nav=>{const doc={documentElement:{lang:''}};const box=vm.createContext({navigator:nav,document:doc});vm.runInContext(i18nSrc,box);return {I:box.KrillMobile.i18n,doc};};
  assert.equal(loadI18n({language:'ko_KR'}).I.language,'ko','ko_KR underscore tag must resolve to ko');
  assert.equal(loadI18n({language:'ko-KR'}).I.language,'ko');
+ assert.equal(loadI18n({language:'zh'}).I.language,'zh-CN');
+ assert.equal(loadI18n({language:'zh-CN'}).I.language,'zh-CN');
+ assert.equal(loadI18n({language:'zh_CN'}).I.language,'zh-CN');
+ assert.equal(loadI18n({language:'zh-Hans-CN'}).I.language,'zh-CN');
+ assert.equal(loadI18n({language:'zh-Hant'}).I.language,'en','Traditional Chinese locale is not treated as Simplified Chinese');
+ assert.equal(loadI18n({language:'zh-TW'}).I.language,'en','Taiwan locale is not treated as Simplified Chinese');
  assert.equal(loadI18n({language:'en-US'}).I.language,'en');
+ assert.equal(loadI18n({languages:['ja-JP','zh-Hans'],language:'en-US'}).I.language,'zh-CN','navigator.languages secondary zh-Hans');
+ assert.equal(loadI18n({languages:['en-US','zh-CN'],language:'zh-CN'}).I.language,'en','navigator.languages primary en-US wins over zh-CN');
  assert.equal(loadI18n({languages:['ja-JP','ko_KR'],language:'en-US'}).I.language,'ko','navigator.languages secondary ko_KR');
  assert.equal(loadI18n({languages:['en-US','ko-KR'],language:'ko-KR'}).I.language,'en','navigator.languages primary en-US wins over ko-KR');
  assert.equal(loadI18n({languages:['fr-FR'],language:'fr-FR'}).I.language,'en','unsupported locale falls back to en');
  const {I:K,doc:koDoc}=loadI18n({language:'ko-KR'});
- assert.equal(koDoc.documentElement.lang,'ko');
+ const {I:Z,doc:zhDoc}=loadI18n({language:'zh-CN'});
+ assert.equal(zhDoc.documentElement.lang,'zh-CN');
+ assert.equal(Z.language,'zh-CN');
+ assert.equal(Z.t('Settings'),'设置');
+ assert.equal(Z.t('Translate English thinking into the selected language'),'将英文思考内容翻译为所选语言');
+ assert.equal(Z.t('No open terminals in {0}','Work'),'Work 中没有打开的终端');
+ assert.equal(Z.t('Krill Drop'),'Krill Drop');
+ assert.equal(Z.t('Switch to Tailscale'),'切换到 Tailscale');
+ assert.equal(Z.t('Confirm in Term'),'在终端中确认');
+ assert.equal(Z.t('Effort'),'推理强度');
+ assert.equal(Z.t('Apply'),'应用');
+ assert.equal(Z.t('Repository'),'仓库');
+ assert.equal(Z.t('English'),'English','autonym English stays English in zh-CN mode');
+ assert.equal(Z.t('中文（简体）'),'中文（简体）','Simplified Chinese autonym stays Chinese in zh-CN mode');
+ assert.equal(Z.t('toString'),'toString','Object.hasOwn guards prototype property toString in zh-CN mode');
+ assert.equal(Z.t('constructor'),'constructor','Object.hasOwn guards prototype property constructor in zh-CN mode');
+ assert.equal(Z.t('valueOf'),'valueOf','Object.hasOwn guards prototype property valueOf in zh-CN mode');
+ assert.equal(Z.configure('zh-Hans'),'zh-CN');
+ assert.equal(Z.configure('zh_CN'),'zh-CN');
+ assert.equal(Z.configure('fr-FR'),'zh-CN','unsupported explicit locale falls back to navigator detection');
  assert.equal(K.t('English'),'English','autonym English stays English in ko mode');
  assert.equal(K.t('toString'),'toString','Object.hasOwn guards prototype property toString');
  assert.equal(K.t('constructor'),'constructor','Object.hasOwn guards prototype property constructor');
@@ -3088,7 +3119,7 @@ async function mobileI18nAuditRegressions(){
  }
 
  // 5. Settings screen: autonyms English & 한국어 stay untranslated in ko mode, and privacy link matches active language.
- for(const lang of ['en','ko']){
+ for(const lang of ['en','ko','zh-CN']){
   const {I}=loadI18n({language:lang});
   const sf=fixture('settings',{t:I.t,globals:{KrillMobile:{i18n:I,diagnostics:{enabled:()=>true,privacySignal:false,setEnabled:v=>v},terminal:{fontScales:[1],keys:[]},install:{offer:null}}}});
   const langGroup=sf.all().find(n=>n.getAttribute('role')==='group'&&n.getAttribute('aria-label')===I.t('Language'));
@@ -3096,7 +3127,9 @@ async function mobileI18nAuditRegressions(){
   const labels=langGroup.children.map(b=>b.textContent);
   assert(labels.includes('English'),'English autonym preserved in '+lang);
   assert(labels.includes('한국어'),'한국어 autonym preserved in '+lang);
+  assert(labels.includes('中文（简体）'),'Simplified Chinese autonym preserved in '+lang);
   assert(!labels.includes('영어'),'must never render 영어 in language picker');
+  assert(!labels.includes('简体中文'),'must keep the chosen Chinese autonym consistent');
   const expectedHref=lang==='ko'?'https://krill.page/privacy#mobile-errors':'https://krill.page/en/privacy#mobile-errors';
   assert(sf.all().some(n=>n.tagName==='A'&&n.href===expectedHref),`privacy link matches ${lang} (${expectedHref})`);
   sf.abort.abort();
@@ -8630,7 +8663,7 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
   vm.runInContext(i18nSrc,koBox);
   const K=koBox.KrillMobile.i18n;
   assert.equal(K.t('Auto-translate thinking'),'생각 과정 자동 번역');
-  assert.equal(K.t('Translate English thinking into Korean'),'한국어 설정 시 영문 생각 과정을 실시간으로 한국어 번역합니다.');
+  assert.equal(K.t('Translate English thinking into the selected language'),'선택한 언어로 영문 생각 과정을 실시간 번역합니다.');
   assert.equal(K.t('Show original'),'원문 보기');
   assert.equal(K.t('Show translation'),'번역 보기');
 
@@ -8640,6 +8673,7 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
   const sf=fixture('settings',{
    t:(s,...v)=>K.t(s,...v),
    state:{connection:{phase:'ready'},preferences:{language:'ko'}},
+   globals:{KrillMobile:{i18n:K,uiPrefs:{effLang:v=>v==='zh'?'en':v},terminal:{fontScales:[1],keys:[]},install:{offer:null}}},
    rpc:async req=>{
     rpcLog.push(req);
     if(req.action==='ui.prefs_set'&&rejectPrefs)throw new Error('unsupported action');
@@ -8650,7 +8684,7 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
   assert(trChk,'Auto-translate thinking switch renders in Settings Preferences');
   assert.equal(trChk.checked,true,'Auto-translate thinking defaults to enabled');
   assert.equal(trChk.getAttribute('aria-label'),'생각 과정 자동 번역');
-  assert(sf.root.textContent.includes('한국어 설정 시 영문 생각 과정을 실시간으로 한국어 번역합니다.'),'Korean description rendered');
+  assert(sf.root.textContent.includes('선택한 언어로 영문 생각 과정을 실시간 번역합니다.'),'Korean description rendered');
 
   // Toggle OFF -> updates preference and invokes ui.prefs_set
   trChk.checked=false;
@@ -8673,6 +8707,14 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
   await sf.flush();
   assert.equal(sf.state.preferences.language,'en');
   assert.deepEqual({...rpcLog.at(-1)},{action:'ui.prefs_set',language:'en',translate_thinking:true},'changing Language sends ui.prefs_set with effective language');
+
+  // Chinese stays zh in the daemon preference contract while the local UI is zh-CN.
+  const zhBtn=langGroup.children.find(n=>n.getAttribute('aria-label')==='中文（简体）');
+  await zhBtn.action();
+  await sf.flush();
+  assert.equal(sf.state.preferences.language,'zh','Chinese selection persists the normalized PWA locale');
+  assert.equal(K.language,'zh-CN','Chinese selection configures the BCP-47 UI locale');
+  assert.deepEqual({...rpcLog.at(-1)},{action:'ui.prefs_set',language:'zh',translate_thinking:true},'Chinese selection sends normalized zh to daemon ui.prefs_set');
 
   // Reactive update from desktop snapshot reflects on switch
   sf.state.preferences.translateThinking=false;
@@ -8793,7 +8835,7 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
    bf.abort.abort();
   }
 
-  // 5. Embedded mobile gzip total strictly <= 495,616 bytes (484 KiB budget)
+  // 5. Embedded mobile gzip total strictly <= 524,288 bytes (512 KiB budget)
   const assetRoot=path.join(__dirname,'../src/mobile/assets'),zlib=require('node:zlib');
   const indexHtml=fs.readFileSync(path.join(assetRoot,'index.html'),'utf8');
   const inv=indexHtml.split('<meta name="krill-update" content="1 ')[1].split('"')[0].split(' ');
@@ -8805,9 +8847,9 @@ async function v0528PipitoGuardAndUnifiedPillRegressions(){
    assert.deepEqual(zlib.gunzipSync(gz),fs.readFileSync(path.join(assetRoot,rel)),`${rel}.gz matches plain asset`);
    totalGz+=gz.length;
   }
-  assert(totalGz<=503808,`embedded gzip total ${totalGz} must be <= 503808 bytes`);
+  assert(totalGz<=524288,`embedded gzip total ${totalGz} must be <= 524288 bytes`);
 
-  console.log(`PASS v0.5.29 Bot Item #59 mobile screens regressions: ko i18n, Settings Auto-translate thinking switch + ui.prefs_set sync + legacy silent fallback, M.uiPrefs snapshot sync, embedded gzip ${totalGz}/503808 bytes`);
+  console.log(`PASS v0.5.29 Bot Item #59 mobile screens regressions: ko/zh-CN i18n, Settings Auto-translate thinking switch + ui.prefs_set sync + legacy silent fallback, M.uiPrefs snapshot sync, embedded gzip ${totalGz}/524288 bytes`);
  }
  await s60MobileStabilityRegressions();
  await botMobileVariantARegressions();

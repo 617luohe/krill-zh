@@ -1143,7 +1143,7 @@ mod tests {
         use crate::i18n::{Language, catalog::settings};
 
         cx.update(gpui_component::init);
-        for language in [Language::Ko, Language::En] {
+        for language in [Language::Ko, Language::En, Language::Zh] {
             for width in [280., 480., 720.] {
                 for rem in [16., 32.] {
                     let title = "https://very-long-machine-name.example.invalid/0123456789012345678901234567890123456789";
@@ -1404,7 +1404,7 @@ mod tests {
                 catalog::bots::NB_CREATING_SHORT,
             ),
         ];
-        for language in [Language::Ko, Language::En] {
+        for language in [Language::Ko, Language::En, Language::Zh] {
             for (label, alternate) in pairs {
                 // 순서를 바꿔 넓은 쪽이 어느 상태든 같은 공간을 예약하는지 확인한다.
                 for reverse in [false, true] {

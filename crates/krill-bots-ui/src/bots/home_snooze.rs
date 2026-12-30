@@ -50,6 +50,14 @@ const CAL_DAYS: [Message; 7] = [
     hm::CAL_FRI,
     hm::CAL_SAT,
 ];
+fn month_caption(year: i32, month: u8, language: crate::i18n::Language) -> String {
+    let name = FULL_MONTHS[usize::from(month.clamp(1, 12)) - 1].in_language(language);
+    hm::MONTH_YEAR.format_in(language, &[("year", &year.to_string()), ("month", name)])
+}
+
+fn calendar_day_label(index: usize, language: crate::i18n::Language) -> &'static str {
+    CAL_DAYS[index].in_language(language)
+}
 
 /// The Snooze until dialog's state.
 #[derive(Debug, Clone)]
@@ -562,8 +570,8 @@ impl View {
         let slot = slot_on_local(chosen, pick.minutes, now);
         let until = slot.map(|s| at_local(chosen, s));
         let (year, month, _) = civil(pick.month_first);
-        let month_name = FULL_MONTHS[usize::from(month.clamp(1, 12)) - 1].get();
-        let caption = hm::MONTH_YEAR.format(&[("year", &year.to_string()), ("month", month_name)]);
+        let language = crate::i18n::language();
+        let caption = month_caption(year, month, language);
         let today = today_local(now);
         let can_prev = pick.month_first > month_first(first);
         let can_next = next_month(pick.month_first) <= last;
@@ -617,7 +625,7 @@ impl View {
                 .flex()
                 .w_full()
                 .justify_between()
-                .children(CAL_DAYS.map(|d| {
+                .children(CAL_DAYS.iter().enumerate().map(|(index, _)| {
                     div()
                         .size(px(32.))
                         .flex()
@@ -625,7 +633,7 @@ impl View {
                         .justify_center()
                         .text_size(ui::TEXT_XS)
                         .text_color(p.muted_foreground)
-                        .child(d.get())
+                        .child(calendar_day_label(index, language))
                 })),
         );
         // 1970-01-01 was a Thursday: the grid starts on the Sunday on or before the 1st.
@@ -830,6 +838,13 @@ mod tests {
         assert_eq!(
             CAL_DAYS.map(|d| d.in_language(Language::Ko)),
             ["일", "월", "화", "수", "목", "금", "토"]
+        );
+        assert_eq!(month_caption(2026, 11, Language::Zh), "2026年11月");
+        assert_eq!(
+            (0..7)
+                .map(|d| calendar_day_label(d, Language::Zh))
+                .collect::<Vec<_>>(),
+            ["日", "一", "二", "三", "四", "五", "六"]
         );
     }
 

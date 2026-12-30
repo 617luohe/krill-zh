@@ -7,6 +7,27 @@ use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+fn isolate_language_test(test_name: &str) -> bool {
+    const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
+    if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED_ENV, test_name)
+        .output()
+        .expect("run isolated language test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "isolated language test `{test_name}` failed (status: {})\n--- stdout ---\n{stdout}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
+}
+
 struct Repo(PathBuf);
 impl Repo {
     fn new() -> Self {
@@ -1593,6 +1614,11 @@ fn right_panel_icon_only_tabs_switch_on_click_show_tooltips_and_fit_default_widt
         }
     }
 
+    if isolate_language_test(
+        "diff::tests::right_panel_icon_only_tabs_switch_on_click_show_tooltips_and_fit_default_width",
+    ) {
+        return;
+    }
     cx.update(gpui_component::init);
     cx.update(|cx| crate::i18n::set_language(Language::Ko, cx));
     assert_eq!(PanelTab::Files.label(), "파일");

@@ -8,19 +8,47 @@ pub(super) fn system_language() -> Language {
     *LANGUAGE.get_or_init(|| language_from_locale(preferred_locale().as_deref()))
 }
 
-/// Match the primary language subtag, accepting BCP 47 and POSIX locale spellings.
+/// Resolve a supported language tag, accepting BCP 47 and POSIX locale spellings.
 pub(super) fn language_from_locale(locale: Option<&str>) -> Language {
-    let primary = locale
-        .unwrap_or_default()
+    language_from_locale_tag(locale).unwrap_or(Language::En)
+}
+
+pub(super) fn language_from_locale_tag(locale: Option<&str>) -> Option<Language> {
+    let mut parts = locale?
         .trim()
         .split(['-', '_', '.', '@'])
-        .next()
-        .unwrap_or_default();
+        .filter(|part| !part.is_empty());
+    let primary = parts.next()?;
     if primary.eq_ignore_ascii_case("ko") {
-        Language::Ko
-    } else {
-        Language::En
+        return Some(Language::Ko);
     }
+    if primary.eq_ignore_ascii_case("en") {
+        return Some(Language::En);
+    }
+    if !primary.eq_ignore_ascii_case("zh") {
+        return None;
+    }
+
+    let subtags: Vec<_> = parts.collect();
+    if subtags.iter().any(|tag| {
+        tag.eq_ignore_ascii_case("hant")
+            || tag.eq_ignore_ascii_case("tw")
+            || tag.eq_ignore_ascii_case("hk")
+            || tag.eq_ignore_ascii_case("mo")
+    }) {
+        return None;
+    }
+    if subtags.is_empty()
+        || subtags.iter().any(|tag| {
+            tag.eq_ignore_ascii_case("hans")
+                || tag.eq_ignore_ascii_case("chs")
+                || tag.eq_ignore_ascii_case("cn")
+                || tag.eq_ignore_ascii_case("sg")
+        })
+    {
+        return Some(Language::Zh);
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]

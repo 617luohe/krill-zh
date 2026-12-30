@@ -495,9 +495,13 @@ pub(super) fn grouped_with_stale<'a>(
     groups
 }
 
-/// Orca's `formatShortTimeAgo`: now, 6m, 22h, 3d (shared Wave 1 formatter).
+/// Locale-aware compact relative time, such as `now` / `방금` / `刚刚`, `6m` / `6분` / `6分`.
 pub(super) fn short_age(ts_ms: u64, now_ms: u64) -> String {
-    ui::format_short_time_ago_secs(ts_ms / 1000, now_ms / 1000)
+    short_age_in(ts_ms, now_ms, crate::i18n::language())
+}
+
+pub(super) fn short_age_in(ts_ms: u64, now_ms: u64, language: crate::i18n::Language) -> String {
+    ui::format_short_time_ago_secs_in(ts_ms / 1000, now_ms / 1000, language)
 }
 
 /// Local UTC offset in seconds at `epoch_secs`.
