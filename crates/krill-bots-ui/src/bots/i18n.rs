@@ -16,6 +16,12 @@ impl BotCopy {
             self.en
         }
     }
+
+    /// Both languages, for reading back text another run or device may have written in either.
+    #[must_use]
+    pub const fn variants(self) -> [&'static str; 2] {
+        [self.ko, self.en]
+    }
 }
 
 pub(super) const SCHEDULE_TZ_PLACEHOLDER: BotCopy = BotCopy {
@@ -61,6 +67,17 @@ pub(super) const RUNTIME_SWITCH_STAGED_NOTICE: BotCopy = BotCopy {
 pub(super) const RUNTIME_SESSION_RESET_NOTICE: BotCopy = BotCopy {
     ko: "연결된 프로젝트가 변경되어 활성 봇 세션이 초기화되었습니다. 다음 메시지부터 새 설정으로 시작합니다.",
     en: "Linked project changed; the active bot session was reset and will start with the new settings on the next message.",
+};
+
+/// The open item's workroom card, before its worker changed anything.
+pub const WORKROOM_NO_CHANGES: BotCopy = BotCopy {
+    ko: "변경된 파일 없음",
+    en: "No files changed",
+};
+
+pub const WORKROOM_MORE_FILES: BotCopy = BotCopy {
+    ko: "파일 {n}개 더",
+    en: "{n} more files",
 };
 
 pub const ARCHIVE_CHATS_HEADING: BotCopy = BotCopy {
