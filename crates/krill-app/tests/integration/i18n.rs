@@ -15,6 +15,10 @@ fn fields(template: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "isolated language test helper aborts the test run when the test executable or child process cannot start"
+)]
 fn isolate_language_test(test_name: &str) -> bool {
     const ISOLATED_ENV: &str = "KRILL_TEST_ISOLATED_LANGUAGE";
     if std::env::var(ISOLATED_ENV).is_ok_and(|value| value == test_name) {
