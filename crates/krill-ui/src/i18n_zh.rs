@@ -5,17 +5,6 @@
 //! upstream syncs merge cleanly; Chinese copy lives here keyed by message id.
 //! Messages without an entry fall back to English in `Message::in_language`.
 
-#[allow(unused_macros)]
-macro_rules! platform_text {
-    ($mac:literal, $other:literal) => {
-        if cfg!(target_os = "macos") {
-            $mac
-        } else {
-            $other
-        }
-    };
-}
-
 #[derive(Clone, Copy)]
 enum ZhText {
     One(&'static str),

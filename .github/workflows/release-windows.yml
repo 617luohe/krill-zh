@@ -1,0 +1,234 @@
+name: Release Windows
+
+# Fork-specific Windows x64 release path. Mirrors the build-windows job of upstream
+# release.yml without the macOS job (macOS runners are not required to publish the
+# Windows package on this fork).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (for example v0.6.2; defaults to Cargo.toml version)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Preserve LF before checkout
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup override set 1.98.1
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          if [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${CARGO_VER}"
+          fi
+          VERSION="${TAG#v}"
+          if [[ "${VERSION}" != "${CARGO_VER}" ]]; then
+            echo "tag version (${VERSION}) does not match Cargo.toml (${CARGO_VER})" >&2
+            exit 1
+          fi
+          if TAG_SHA=$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}"); then
+            [[ "${TAG_SHA}" == "${GITHUB_SHA}" ]] || { echo "tag ${TAG} points at ${TAG_SHA}, not ${GITHUB_SHA}" >&2; exit 1; }
+          else
+            MAIN_SHA=$(git rev-parse origin/main)
+            [[ "${MAIN_SHA}" == "${GITHUB_SHA}" ]] || { echo "release builds run on origin/main (${MAIN_SHA}), not ${GITHUB_SHA}" >&2; exit 1; }
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Stage cacheable vendored dependencies
+        id: vendor
+        shell: bash
+        run: |
+          python packaging/vendor_cache.py stage --case producer \
+            --vendor-root "$RUNNER_TEMP/krill-ci-vendor" \
+            --directory "$RUNNER_TEMP/vendor-cache"
+
+      - name: Restore Windows release dependencies
+        id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-vendor-${{ steps.vendor.outputs.vendor-hash }}-${{ steps.vendor.outputs.sdk }}-${{ steps.vendor.outputs.image }}-${{ hashFiles('packaging/vendor_cache.py') }}
+          shared-key: release-windows-msvc-static
+          cache-directories: ${{ steps.vendor.outputs.vendor-directory }}
+          cache-bin: 'false'
+
+      - name: Verify restored vendor and external configuration
+        shell: bash
+        run: python packaging/vendor_cache.py verify --directory "$RUNNER_TEMP/vendor-cache"
+
+      - name: Build release binaries
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p krill-app -p krill -p krilld -p krill-holder -p krill-link
+
+      - name: Verify Windows PE identities and Defender gate contracts
+        shell: powershell
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\packaging\windows\test_resources.ps1 -TargetDir target\release -Version $env:VERSION
+          & .\packaging\windows\test_defender-scan.ps1
+
+      - name: Fetch pinned ConPTY package
+        shell: powershell
+        run: |
+          curl.exe -fsSL -o conpty.nupkg https://www.nuget.org/api/v2/package/Microsoft.Windows.Console.ConPTY/1.25.260930003
+          $got = (Get-FileHash -Algorithm SHA256 conpty.nupkg).Hash.ToLowerInvariant()
+          if ($got -ne '02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee') { throw "conpty.nupkg sha256 mismatch: $got" }
+          New-Item -ItemType Directory conpty | Out-Null
+          tar.exe -xf conpty.nupkg -C conpty
+          if ($LASTEXITCODE -ne 0) { throw "tar failed: $LASTEXITCODE" }
+
+      - name: Derive update public key
+        id: key
+        shell: bash
+        env:
+          KRILL_RELEASE_SIGNING_KEY: ${{ secrets.KRILL_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KRILL_RELEASE_SIGNING_KEY}" ]]; then
+            echo "::error::KRILL_RELEASE_SIGNING_KEY is required for fork releases" >&2
+            exit 1
+          fi
+          PUB=$(python packaging/macos/ed25519_manifest.py keygen --key-file "${RUNNER_TEMP}/unused.key")
+          [[ "${PUB}" =~ ^[0-9a-f]{64}$ ]] || { echo "failed to derive 64-hex Ed25519 public key" >&2; exit 1; }
+          echo "public_key=${PUB}" >> "${GITHUB_OUTPUT}"
+
+      - name: Bundle Windows zip
+        shell: powershell
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PUBLIC_KEY: ${{ steps.key.outputs.public_key }}
+        run: |
+          $a = @{
+            Version   = $env:VERSION
+            ConptyDir = 'conpty'
+            UpdateUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest-windows.json"
+            PublicKey = $env:PUBLIC_KEY
+          }
+          $line = & .\packaging\windows\bundle.ps1 @a
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path 'packaging\dist') "Krill-$env:VERSION-windows-x64.zip.sha256"), "$line`n")
+          $line
+
+      - name: Scan release ZIP with Microsoft Defender
+        shell: powershell
+        timeout-minutes: 15
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Service WinDefend
+          & .\packaging\windows\defender-scan.ps1 -Zip "packaging\dist\Krill-$env:VERSION-windows-x64.zip"
+
+      - name: Sign latest-windows.json
+        shell: bash
+        env:
+          KRILL_RELEASE_SIGNING_KEY: ${{ secrets.KRILL_RELEASE_SIGNING_KEY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP_NAME="Krill-${VERSION}-windows-x64.zip"
+          ZIP_SHA256=$(awk '{print $1}' "packaging/dist/${ZIP_NAME}.sha256")
+          MIN_DAEMON_PROTO=$(sed -n 's/^pub const PROTO_MIN: u16 = \([0-9][0-9]*\);/\1/p' crates/krill-proto/src/ipc.rs)
+          CHANNEL=stable
+          if [[ "${VERSION}" == *-* ]]; then CHANNEL=beta; fi
+          python packaging/macos/ed25519_manifest.py sign \
+            --key-file "${RUNNER_TEMP}/unused.key" \
+            --version "${VERSION}" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ZIP_NAME}" \
+            --sha256 "${ZIP_SHA256}" \
+            --min-daemon-protocol "${MIN_DAEMON_PROTO:-1}" \
+            --channel "${CHANNEL}" \
+            --rollout-pct 100 \
+            --output packaging/dist/latest-windows.json
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krill-windows-${{ steps.meta.outputs.version }}-attempt-${{ github.run_attempt }}
+          path: |
+            packaging/dist/Krill-${{ steps.meta.outputs.version }}-windows-x64.zip
+            packaging/dist/Krill-${{ steps.meta.outputs.version }}-windows-x64.zip.sha256
+            packaging/dist/latest-windows.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: krill-windows-${{ needs.build-windows.outputs.version }}-attempt-${{ github.run_attempt }}
+          path: dist
+
+      - name: Publish Windows assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build-windows.outputs.tag }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          cp packaging/windows/install.ps1 dist/install.ps1
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; assets are never overwritten."
+          else
+            python3 packaging/release_notes.py --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" > "${RUNNER_TEMP}/krill-release-notes.md"
+            cat >> "${RUNNER_TEMP}/krill-release-notes.md" <<'NOTES'
+
+---
+
+This fork release ships the Simplified Chinese (zh-CN) localization plus the Windows x64 package.
+Update manifests (`latest-windows.json`) are signed for this repository's fork build.
+NOTES
+            gh release create "${TAG}" dist/* \
+              --target "${GITHUB_SHA}" \
+              --title "Krill ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/krill-release-notes.md" \
+              --generate-notes
+          fi

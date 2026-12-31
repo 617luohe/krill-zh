@@ -147,16 +147,22 @@ jobs:
         with:
           node-version: ">=22.13.0 <23"
 
+      - name: Cache Rust build
+        if: steps.target.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: zh-sync
+
       - name: Regenerate Chinese overlays
         if: steps.target.outputs.skip != 'true'
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
-          python tools/zh/sync_desktop_i18n.py --report desktop-untranslated.txt
-          python tools/zh/sync_mobile_i18n.py --report mobile-untranslated.txt
+          python tools/zh/sync_desktop_i18n.py --report "$RUNNER_TEMP/desktop-untranslated.txt"
+          python tools/zh/sync_mobile_i18n.py --report "$RUNNER_TEMP/mobile-untranslated.txt"
           cargo fmt --all
-          git add -A
+          git add crates/krill-ui/src/i18n_zh.rs crates/krilld/src/mobile/assets/i18n.js crates/krilld/src/mobile/assets/i18n.js.gz
           if ! git diff --cached --quiet; then
             git commit -m "chore(zh): sync overlays for ${TAG}"
           fi
@@ -178,23 +184,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -s desktop-untranslated.txt || -s mobile-untranslated.txt ]]; then
+          if [[ -s "$RUNNER_TEMP/desktop-untranslated.txt" || -s "$RUNNER_TEMP/mobile-untranslated.txt" ]]; then
             {
               echo "## Translation needed for ${TAG}"
               echo ""
               echo "New upstream strings currently fall back to English. Add translations to"
               echo '`tools/zh/desktop-zh.json` or `tools/zh/mobile-zh.json` and run the sync scripts.'
               echo ""
-              if [[ -s desktop-untranslated.txt ]]; then
+              if [[ -s "$RUNNER_TEMP/desktop-untranslated.txt" ]]; then
                 echo "### Desktop catalog ids"
                 echo '```'
-                cat desktop-untranslated.txt
+                cat "$RUNNER_TEMP/desktop-untranslated.txt"
                 echo '```'
               fi
-              if [[ -s mobile-untranslated.txt ]]; then
+              if [[ -s "$RUNNER_TEMP/mobile-untranslated.txt" ]]; then
                 echo "### Mobile catalog keys"
                 echo '```'
-                cat mobile-untranslated.txt
+                cat "$RUNNER_TEMP/mobile-untranslated.txt"
                 echo '```'
               fi
             } > translation-report.md
@@ -229,5 +235,5 @@ jobs:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
-          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref main -f "tag=${TAG}"
-          echo "Dispatched release.yml for ${TAG}."
+          gh workflow run release-windows.yml --repo "${GITHUB_REPOSITORY}" --ref main -f "tag=${TAG}"
+          echo "Dispatched release-windows.yml for ${TAG}."

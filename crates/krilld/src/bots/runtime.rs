@@ -9405,7 +9405,7 @@ pub(crate) fn apply_thinking_directive(
     preamble: &mut String,
     prefs: &krill_proto::control::UiPrefs,
 ) {
-    crate::thinking_translate::append_thinking_directive(preamble, &prefs);
+    crate::thinking_translate::append_thinking_directive(preamble, prefs);
 }
 
 fn instructions_match_bot(instructions: &str, bot: &BotConfig) -> bool {
