@@ -519,9 +519,13 @@ fn check_dir(crates: &Path, path: &Path, failures: &mut Vec<String>) {
         if path.is_dir() {
             check_dir(crates, &path, failures);
         } else if path.extension().is_some_and(|ext| ext == "rs")
-            && path
-                .file_name()
-                .is_some_and(|name| name != "i18n.rs" && !name.to_string_lossy().contains("tests"))
+            && path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name != "i18n.rs"
+                    && name != "i18n_zh.rs"
+                    && name != "i18n_zh_bots.rs"
+                    && !name.contains("tests")
+            })
         {
             let rel = path
                 .strip_prefix(crates)
