@@ -219,13 +219,13 @@ jobs:
             echo "Release ${TAG} already exists; assets are never overwritten."
           else
             python3 packaging/release_notes.py --tag "${TAG}" --repo "${GITHUB_REPOSITORY}" > "${RUNNER_TEMP}/krill-release-notes.md"
-            cat >> "${RUNNER_TEMP}/krill-release-notes.md" <<'NOTES'
-
----
-
-This fork release ships the Simplified Chinese (zh-CN) localization plus the Windows x64 package.
-Update manifests (`latest-windows.json`) are signed for this repository's fork build.
-NOTES
+            {
+              echo ""
+              echo "---"
+              echo ""
+              echo "This fork release ships the Simplified Chinese (zh-CN) localization plus the Windows x64 package."
+              echo "Update manifests (latest-windows.json) are signed for this fork build."
+            } >> "${RUNNER_TEMP}/krill-release-notes.md"
             gh release create "${TAG}" dist/* \
               --target "${GITHUB_SHA}" \
               --title "Krill ${TAG}" \
