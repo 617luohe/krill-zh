@@ -10,6 +10,8 @@ use krill_app_core::ui;
 use krill_proto::agent_history::{ChatItem, ChatItemKind};
 use krill_proto::control::AgentState;
 
+use super::feed_marks::{ItemNames, ReplyMarks, TurnItems};
+
 /// Unwraps Claude Code's `<pasted_content id="...">...</pasted_content id="...">` (or
 /// `</pasted_content>`) multiline bracketed-paste wrappers while preserving 100% of the inner body.
 pub(super) fn unwrap_claude_pasted_content(text: &str) -> std::borrow::Cow<'_, str> {
@@ -124,6 +126,12 @@ pub(super) struct DisplayFeed {
     user_turns: Vec<(usize, usize, gpui::SharedString)>,
     question_other_keys: Vec<String>,
     latest_assistant_abs_idx: Option<usize>,
+    /// What each reply shows around its words, by transcript index (bot chats only).
+    marks: HashMap<usize, ReplyMarks>,
+    /// The bot's items the newest turn is about.
+    about: TurnItems,
+    /// When its last message was said.
+    said_until: Option<u64>,
 }
 
 fn format_user_turn_preview(text: &str) -> gpui::SharedString {
@@ -366,7 +374,7 @@ impl DisplayFeed {
                 rows,
                 base_index,
                 items,
-                notes,
+                &untold_notes(items, notes),
                 turn_stamps,
                 observed_user_at_ms,
                 base_index + items.len(),
@@ -387,6 +395,14 @@ impl DisplayFeed {
                 },
             );
         }
+        let (rows, said_until) = super::feed_marks::insert_time_dividers(
+            rows,
+            &super::feed_marks::Said {
+                base_index,
+                items,
+                observed: observed_user_at_ms,
+            },
+        );
         let mut user_turns = Vec::new();
         let mut question_other_keys = Vec::new();
         let mut latest_assistant_abs_idx = None;
@@ -418,7 +434,62 @@ impl DisplayFeed {
             user_turns,
             question_other_keys,
             latest_assistant_abs_idx,
+            marks: HashMap::new(),
+            about: TurnItems::default(),
+            said_until,
         }
+    }
+
+    /// Whether a prompt sent at `at_ms` follows a pause, so that the time is said above it.
+    pub(super) fn pauses_before(&self, at_ms: u64) -> bool {
+        self.said_until
+            .is_some_and(|before| super::feed_marks::begins_group(before, at_ms, &mut 0))
+    }
+
+    /// Marks each reply with the items of its bot it is about and the files it hands over.
+    pub(super) fn marked(mut self, known: &ItemNames) -> Self {
+        (self.marks, self.about) = super::feed_marks::mark_replies(&self.rows, known);
+        for row in &mut self.rows {
+            // The card over a task's answer already says `**#79 title**`.
+            if let DisplayRow::Item { abs_idx, item } = row
+                && item.kind == ChatItemKind::Assistant
+                && self.marks.get(abs_idx).is_some_and(|m| m.task.is_some())
+                && let Some(headed) = item.text.strip_prefix("**#")
+                && let Some((_, answer)) = headed.split_once("**\n\n")
+            {
+                *item = Arc::new(ChatItem {
+                    text: answer.to_owned(),
+                    ..(**item).clone()
+                });
+            }
+        }
+        self
+    }
+
+    /// The rows up to the chat's own last one. Tasks report below a turn that still runs, which
+    /// is no less live for it.
+    pub(super) fn own_len(&self) -> usize {
+        self.rows
+            .iter()
+            .rposition(|row| !row.is_task())
+            .map_or(0, |ix| ix + 1)
+    }
+
+    pub(super) fn marks(&self, abs_idx: usize) -> Option<&ReplyMarks> {
+        self.marks.get(&abs_idx)
+    }
+
+    /// The marks `row` is drawn with.
+    pub(super) fn row_marks(&self, row: &DisplayRow) -> Option<&ReplyMarks> {
+        match row {
+            DisplayRow::Item { abs_idx, .. } => self.marks(*abs_idx),
+            _ => None,
+        }
+    }
+
+    /// The bot's items the newest turn is about.
+    pub(super) fn about(&self) -> &TurnItems {
+        &self.about
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -461,6 +532,11 @@ pub(super) enum DisplayRow {
         items: Vec<(usize, Arc<ChatItem>)>,
     },
     WorkRun(WorkRun),
+    /// When the group of messages below it began.
+    TimeDivider {
+        abs_idx: usize,
+        at_ms: u64,
+    },
     UnreadDivider {
         first_abs_idx: usize,
     },
@@ -508,10 +584,16 @@ pub(super) enum DisplayRow {
 }
 
 impl DisplayRow {
+    /// Whether it is an [`is_task_row`].
+    pub(super) fn is_task(&self) -> bool {
+        matches!(self, Self::Item { item, .. } if is_task_row(item))
+    }
+
     pub(super) fn span(&self) -> RawSpan {
         match self {
             Self::Item { abs_idx, .. }
             | Self::Notice { abs_idx, .. }
+            | Self::TimeDivider { abs_idx, .. }
             | Self::ContextCleared { abs_idx }
             | Self::HarnessSwitch { abs_idx, .. }
             | Self::ContextRollover { abs_idx, .. }
@@ -556,6 +638,7 @@ impl DisplayRow {
             Self::Item { .. }
             | Self::QuestionBatch { .. }
             | Self::WorkRun(_)
+            | Self::TimeDivider { .. }
             | Self::UnreadDivider { .. }
             | Self::ContextCleared { .. }
             | Self::HarnessSwitch { .. }
@@ -563,6 +646,13 @@ impl DisplayRow {
             | Self::TurnBar { .. } => (false, false),
         }
     }
+}
+
+/// Whether a row belongs to a task the bot works on beside its Home's own turn: a message krilld
+/// handed to that task, or the answer it brought back. Neither starts nor ends a turn here.
+pub(super) fn is_task_row(item: &ChatItem) -> bool {
+    item.tool_name
+        .starts_with(krill_proto::bots::CHAT_ITEM_ROW_PREFIX)
 }
 
 pub(super) const DIVIDER_TOOL_PREFIX: &str = "krill:divider:";
@@ -1235,7 +1325,7 @@ pub(crate) enum NoteActor {
 pub(crate) enum NoteAction {
     Added,
     Commented,
-    Linked(String),
+    Linked(krill_proto::bots::BotItemLink),
     Status(krill_proto::bots::BotItemStatus),
     Updated,
     /// The bot's `MEMORY.md` changed (Orca's `NativeChatMemoryUpdatedRow`).
@@ -1338,10 +1428,18 @@ fn fold_turns(
         .iter()
         .enumerate()
         .filter_map(|(pos, row)| match row {
-            DisplayRow::Item { item, .. } if item.kind == ChatItemKind::User => Some(pos),
+            DisplayRow::Item { item, .. }
+                if item.kind == ChatItemKind::User && !is_task_row(item) =>
+            {
+                Some(pos)
+            }
             _ => None,
         })
         .collect();
+    let replies = |row: &DisplayRow| {
+        matches!(row, DisplayRow::Item { item, .. }
+            if item.kind == ChatItemKind::Assistant && !is_task_row(item))
+    };
     let mut out = Vec::with_capacity(rows.len() + users.len() + 1);
     let mut rows = rows.into_iter().enumerate().peekable();
     let first_user = users.first().copied().unwrap_or(usize::MAX);
@@ -1384,6 +1482,15 @@ fn fold_turns(
         let last_turn = turn + 1 == users.len() && !hit_boundary;
         let raw_end = body
             .iter()
+            // These hang on the message below them, which may be the next prompt, or belong to
+            // work beside the turn.
+            .filter(|r| {
+                !r.is_task()
+                    && !matches!(
+                        r,
+                        DisplayRow::ItemNote { .. } | DisplayRow::UnreadDivider { .. }
+                    )
+            })
             .map(|r| r.span().end())
             .max()
             .unwrap_or(user_abs + 1);
@@ -1401,9 +1508,10 @@ fn fold_turns(
             continue;
         }
         if !fold.fold_settled
-            || !body.iter().any(
-                |r| matches!(r, DisplayRow::Item {item,..} if item.kind == ChatItemKind::Assistant && !item.text.trim().is_empty()),
-            )
+            || !body.iter().any(|r| {
+                replies(r)
+                    && matches!(r, DisplayRow::Item {item,..} if !item.text.trim().is_empty())
+            })
             || body
                 .iter()
                 .any(|r| matches!(r, DisplayRow::WorkRun(run) if run.counts.errors > 0))
@@ -1416,9 +1524,7 @@ fn fold_turns(
             let end = (user_abs + 1..raw_end).rev().find_map(at)?;
             Some(end.saturating_sub(start))
         });
-        let answer = body.iter().rposition(
-            |r| matches!(r, DisplayRow::Item { item, .. } if item.kind == ChatItemKind::Assistant),
-        );
+        let answer = body.iter().rposition(replies);
         // A multipart answer can have several consecutive assistant messages. Only
         // collapse commentary before the last tool run, never the final response parts.
         let last_work = body
@@ -1427,13 +1533,14 @@ fn fold_turns(
         let folded = |pos: usize, row: &DisplayRow| match row {
             DisplayRow::WorkRun(_) => true,
             DisplayRow::Item { item, .. } => {
-                item.kind == ChatItemKind::Assistant
+                replies(row)
                     && Some(pos) != answer
                     && last_work.is_some_and(|work| pos < work)
                     && !item.is_error
                     && item.file_path.is_empty()
             }
-            DisplayRow::UnreadDivider { .. }
+            DisplayRow::TimeDivider { .. }
+            | DisplayRow::UnreadDivider { .. }
             | DisplayRow::ContextCleared { .. }
             | DisplayRow::HarnessSwitch { .. }
             | DisplayRow::ContextRollover { .. }
@@ -1513,11 +1620,15 @@ pub(crate) struct ItemNote {
     pub action: NoteAction,
     /// Stable UID of the referenced bot item (used for coalescing and panel jump).
     pub item_uid: Option<String>,
+    /// The item's number, as its `#79` tag.
+    pub number: Option<u64>,
     pub title: String,
     /// The item's status at the time of this event (its chip glyph).
     pub status: krill_proto::bots::BotItemStatus,
     /// A comment's words.
     pub detail: String,
+    /// Drawn as the item's own card: the change that began or finished its current work.
+    pub card: bool,
 }
 
 /// Whether a delivered notice is a report or something that wants an answer.
@@ -1707,13 +1818,9 @@ fn coalesce_slot_notes(slot: Vec<Arc<ItemNote>>) -> Vec<Arc<ItemNote>> {
                     _ => note.action.clone(),
                 };
                 out[idx] = Arc::new(ItemNote {
-                    at_ms: note.at_ms,
-                    actor: note.actor,
                     action: chosen_action,
-                    item_uid: note.item_uid.clone(),
-                    title: note.title.clone(),
-                    status: note.status,
-                    detail: note.detail.clone(),
+                    card: prev.card || note.card,
+                    ..(*note).clone()
                 });
                 continue;
             }
@@ -1722,6 +1829,39 @@ fn coalesce_slot_notes(slot: Vec<Arc<ItemNote>>) -> Vec<Arc<ItemNote>> {
         out.push(note);
     }
     out
+}
+
+/// The notes the chat has left to tell. From a task's first row on, the cards on its rows say how
+/// it stands, and its answers say the rest.
+fn untold_notes<'a>(
+    items: &[Arc<ChatItem>],
+    notes: &'a [Arc<ItemNote>],
+) -> std::borrow::Cow<'a, [Arc<ItemNote>]> {
+    /// krilld adds an item just before the message that opened it.
+    const OPENING_MS: u64 = 5_000;
+    let mut told: HashMap<&str, u64> = HashMap::new();
+    for item in items.iter().filter(|item| is_task_row(item)) {
+        if let Some(at_ms) = item_epoch_ms(item) {
+            told.entry(&item.tool_id)
+                .or_insert(at_ms.saturating_sub(OPENING_MS));
+        }
+    }
+    if told.is_empty() {
+        return notes.into();
+    }
+    let left = |note: &&Arc<ItemNote>| {
+        let row = note.item_uid.as_deref().and_then(|uid| told.get(uid));
+        note.actor != NoteActor::Bot
+            || row.is_none_or(|since| note.at_ms < *since)
+            || !matches!(
+                note.action,
+                NoteAction::Added
+                    | NoteAction::Updated
+                    | NoteAction::Commented
+                    | NoteAction::Status(_)
+            )
+    };
+    notes.iter().filter(left).cloned().collect()
 }
 
 fn span_latest_epoch_ms(base_index: usize, items: &[Arc<ChatItem>], span: RawSpan) -> Option<u64> {
@@ -2358,14 +2498,16 @@ pub(super) fn live_phase(
     if stopping {
         return Some(ctext::STOPPING.get().to_owned());
     }
-    // Item notes and cards land below the work mid-turn; they do not change what is running.
+    // Item notes, cards and tasks land below the work mid-turn; they do not change what is running.
     let last = feed.rows().iter().rev().find(|row| {
-        !matches!(
-            row,
-            DisplayRow::ItemNote { .. }
-                | DisplayRow::BotCard { .. }
-                | DisplayRow::UnreadDivider { .. }
-        )
+        !row.is_task()
+            && !matches!(
+                row,
+                DisplayRow::ItemNote { .. }
+                    | DisplayRow::BotCard { .. }
+                    | DisplayRow::TimeDivider { .. }
+                    | DisplayRow::UnreadDivider { .. }
+            )
     });
     let run = match last {
         Some(DisplayRow::WorkRun(run)) => Some(run),
@@ -2406,11 +2548,11 @@ pub(super) fn uncommitted_stream<'a>(
 ) -> &'a str {
     let mut rest = stream.trim();
     let turn = items
-        .rsplit(|item| item.kind == ChatItemKind::User)
+        .rsplit(|item| item.kind == ChatItemKind::User && !is_task_row(item))
         .next()
         .unwrap_or_default();
     'items: for item in turn {
-        if item.kind != kind || is_divider_item(item) {
+        if item.kind != kind || is_divider_item(item) || is_task_row(item) {
             continue;
         }
         let mut after = rest;
@@ -3015,7 +3157,7 @@ impl WorkRunTimingState {
             self.turn_started_at = None;
         }
         let rows = feed.rows();
-        let last_ix = rows.len().saturating_sub(1);
+        let last_ix = feed.own_len().saturating_sub(1);
         let mut live_keys = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
             let DisplayRow::WorkRun(run) = row else {
@@ -3132,7 +3274,7 @@ pub(super) fn compute_foldable_notes(items: &[Arc<ChatItem>]) -> Vec<bool> {
     let mut foldable = vec![false; items.len()];
     let mut seen_tool_ahead = false;
     for (idx, item) in items.iter().enumerate().rev() {
-        if is_turn_boundary(item.kind) || is_divider_item(item) {
+        if is_turn_boundary(item.kind) || is_divider_item(item) || is_task_row(item) {
             seen_tool_ahead = false;
             continue;
         }
@@ -3268,6 +3410,8 @@ mod preview_and_spacing_tests {
                 actor: NoteActor::Bot,
                 action: NoteAction::Status(krill_proto::bots::BotItemStatus::Working),
                 item_uid: Some("item-audit".into()),
+                number: None,
+                card: false,
                 status: krill_proto::bots::BotItemStatus::Working,
                 title: "Audit".into(),
                 detail: String::new(),
@@ -3286,6 +3430,8 @@ mod preview_and_spacing_tests {
                     other_changes: false,
                 }),
                 item_uid: None,
+                number: None,
+                card: false,
                 status: krill_proto::bots::BotItemStatus::Done,
                 title: String::new(),
                 detail: String::new(),
@@ -3485,6 +3631,178 @@ mod preview_and_spacing_tests {
         );
     }
 
+    /// What stands between two turns is no part of the work above it.
+    #[test]
+    fn a_turn_ends_with_its_own_last_message() {
+        use krill_proto::bots::BotItemStatus;
+        let said = |kind, at: &str| {
+            Arc::new(ChatItem {
+                kind,
+                text: "words".into(),
+                at: at.into(),
+                ..Default::default()
+            })
+        };
+        let items = [
+            said(ChatItemKind::User, "2026-12-03T10:00:00Z"),
+            said(ChatItemKind::Assistant, "2026-12-03T10:00:10Z"),
+            said(ChatItemKind::User, "2026-12-03T10:40:00Z"),
+            said(ChatItemKind::Assistant, "2026-12-03T10:40:05Z"),
+        ];
+        let note = Arc::new(ItemNote {
+            at_ms: item_epoch_ms(&items[2]).unwrap() - 60_000,
+            actor: NoteActor::Bot,
+            action: NoteAction::Status(BotItemStatus::Done),
+            item_uid: Some("item-1".into()),
+            number: Some(1),
+            title: "Audit".into(),
+            status: BotItemStatus::Done,
+            detail: String::new(),
+            card: false,
+        });
+        let fold = TurnFold {
+            live: false,
+            fold_settled: true,
+            expanded: BTreeSet::new(),
+        };
+        let worked = |unread_from: Option<usize>, notes: &[Arc<ItemNote>]| -> Vec<Option<u64>> {
+            DisplayFeed::project_with_notes(0, &items, unread_from, notes, &[], Some(&fold))
+                .rows()
+                .iter()
+                .filter_map(|row| match row {
+                    DisplayRow::TurnBar { worked_secs, .. } => Some(*worked_secs),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(worked(None, &[note]), [Some(10), Some(5)]);
+        assert_eq!(worked(Some(2), &[]), [Some(10), Some(5)]);
+    }
+
+    /// A message krilld gives to a task and the answer it brings back land in the middle of the
+    /// chat's own turn, which stays one turn around them.
+    #[test]
+    fn a_task_neither_starts_nor_ends_a_turn() {
+        use ChatItemKind::{Assistant, ToolCall, User};
+        let row = |kind, tool: &str, text: &str, at: u64| {
+            Arc::new(ChatItem {
+                kind,
+                tool_name: tool.into(),
+                tool_id: "item-1".into(),
+                text: text.into(),
+                at: (1_798_601_400 + at).to_string(),
+                ..Default::default()
+            })
+        };
+        let items = [
+            row(User, "", "Build the guide", 0),
+            row(ToolCall, "Read", "guide.md", 2),
+            row(Assistant, "", "Halfway there.", 3),
+            row(User, "krill:item:parallel", "What time is it?", 4),
+            row(ToolCall, "Edit", "guide.md", 5),
+            row(Assistant, "krill:item:result", "12:30", 6),
+            row(Assistant, "", "Built.", 10),
+            row(User, "krill:item:steer", "In Tokyo?", 60),
+            row(Assistant, "krill:item:result", "21:30", 70),
+        ];
+        let shape = |items: &[Arc<ChatItem>], live: bool| -> Vec<String> {
+            let fold = TurnFold {
+                live,
+                fold_settled: true,
+                expanded: BTreeSet::new(),
+            };
+            DisplayFeed::project_with_notes(0, items, None, &[], &[], Some(&fold))
+                .rows()
+                .iter()
+                .map(|row| match row {
+                    DisplayRow::TurnBar { worked_secs, .. } => format!("worked {worked_secs:?}"),
+                    DisplayRow::Item { item, .. } => item.text.clone(),
+                    DisplayRow::WorkRun(_) => "work".into(),
+                    _ => "?".into(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            shape(&items, false),
+            [
+                "Build the guide",
+                "worked Some(10)",
+                "What time is it?",
+                "12:30",
+                "Built.",
+                "In Tokyo?",
+                "21:30",
+            ]
+        );
+        // A task's answer is not the turn's: with that alone, there is nothing to fold behind.
+        assert_eq!(
+            shape(&items[..6], false),
+            [
+                "Build the guide",
+                "worked Some(5)",
+                "Halfway there.",
+                "What time is it?",
+                "12:30",
+            ]
+        );
+        assert_eq!(
+            shape(&items[..2], true),
+            ["Build the guide", "worked None", "work"]
+        );
+
+        // While the turn runs, its own last row is the live one.
+        let feed = DisplayFeed::project(0, &items[..6]);
+        assert_eq!((feed.rows().len(), feed.own_len()), (6, 5));
+        assert_eq!(DisplayFeed::project(0, &items[7..]).own_len(), 0);
+        // And its stream still holds what it said before the task came.
+        let stream = "Halfway there.\n\nAlmost";
+        let left = |kind| uncommitted_stream(stream, &items[..6], kind);
+        assert_eq!(left(Assistant), "Almost");
+    }
+
+    /// The cards on a task's rows say how its item stands, so no note says it again. What came
+    /// before the first of them, or from the owner, is still told.
+    #[test]
+    fn a_task_tells_its_item_once() {
+        use krill_proto::bots::BotItemStatus;
+        const NOW: u64 = 1_798_601_400;
+        let items = [Arc::new(ChatItem {
+            kind: ChatItemKind::User,
+            tool_name: "krill:item:steer".into(),
+            tool_id: "item-1".into(),
+            text: "In blue".into(),
+            at: NOW.to_string(),
+            ..Default::default()
+        })];
+        let note = |at_secs: u64, actor, action, uid: &str| {
+            Arc::new(ItemNote {
+                at_ms: at_secs * 1_000,
+                actor,
+                action,
+                item_uid: Some(uid.into()),
+                number: Some(1),
+                title: "Logo".into(),
+                status: BotItemStatus::Working,
+                detail: String::new(),
+                card: false,
+            })
+        };
+        let started = || NoteAction::Status(BotItemStatus::Working);
+        let told = [
+            note(NOW - 60, NoteActor::Bot, started(), "item-1"),
+            note(NOW + 1, NoteActor::Owner, NoteAction::Commented, "item-1"),
+            note(NOW + 2, NoteActor::Bot, started(), "item-2"),
+        ];
+        let hidden = [
+            note(NOW - 1, NoteActor::Bot, NoteAction::Added, "item-1"),
+            note(NOW + 3, NoteActor::Bot, NoteAction::Commented, "item-1"),
+            note(NOW + 3, NoteActor::Bot, started(), "item-1"),
+        ];
+        let notes: Vec<_> = told.iter().chain(&hidden).cloned().collect();
+        assert_eq!(*untold_notes(&items, &notes), told);
+        assert_eq!(*untold_notes(&[], &notes), *notes);
+    }
+
     #[test]
     fn work_run_timing_completed_entry_never_reopens() {
         use std::time::Duration;
@@ -3581,6 +3899,8 @@ mod preview_and_spacing_tests {
                 actor: NoteActor::Bot,
                 action,
                 item_uid: Some("uid-p02".into()),
+                number: None,
+                card: false,
                 title: "P0-2 테스트 항목".into(),
                 status,
                 detail: String::new(),
@@ -3597,6 +3917,8 @@ mod preview_and_spacing_tests {
                     other_changes: false,
                 }),
                 item_uid: None,
+                number: None,
+                card: false,
                 title: String::new(),
                 status: BotItemStatus::Done,
                 detail: String::new(),
@@ -3618,6 +3940,8 @@ mod preview_and_spacing_tests {
                 actor: NoteActor::Owner,
                 action: NoteAction::Status(BotItemStatus::Done),
                 item_uid: Some("uid-after".into()),
+                number: None,
+                card: false,
                 title: "후속 항목".into(),
                 status: BotItemStatus::Done,
                 detail: String::new(),

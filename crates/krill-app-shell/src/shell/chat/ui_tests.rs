@@ -4,9 +4,9 @@ use super::*;
 use crate::shell::tests::{open, state_path};
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, point, px, size};
 
-const SESSION: SessionId = SessionId(771);
+pub(super) const SESSION: SessionId = SessionId(771);
 
-fn snapshot(items: Vec<ChatItem>) -> ChatPollSnapshot {
+pub(super) fn snapshot(items: Vec<ChatItem>) -> ChatPollSnapshot {
     ChatPollSnapshot {
         agent: "claude".into(),
         bound: true,
@@ -17,7 +17,7 @@ fn snapshot(items: Vec<ChatItem>) -> ChatPollSnapshot {
     }
 }
 
-fn fixture<'a>(
+pub(super) fn fixture<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
     items: Vec<ChatItem>,
@@ -2571,7 +2571,7 @@ fn chat_selection_copy_find_shortcuts_reasoning_copy_effort_and_discoverability(
     assert!(cx.debug_bounds("desktop-chat-overlay").is_some());
 }
 
-fn set_phase2b_session_state(
+pub(super) fn set_phase2b_session_state(
     view: &Entity<Shell>,
     cx: &mut VisualTestContext,
     state: krill_proto::control::AgentState,
@@ -3510,7 +3510,7 @@ fn auto_continue_survives_restart_once_and_respects_explicit_false(cx: &mut Test
     }
 }
 
-fn bot_for(session: SessionId, paused: bool) -> krill_bots_ui::bots::SidebarBot {
+pub(super) fn bot_for(session: SessionId, paused: bool) -> krill_bots_ui::bots::SidebarBot {
     let id = krill_proto::bots::BotId::new("orca-like").unwrap();
     let mut cfg =
         krill_proto::bots::BotConfig::new(id.clone(), "Shop", "claude", 1_700_000_000_000).unwrap();
@@ -4168,6 +4168,8 @@ fn chat_activity_rows_even_spacing_wide_chips_and_expandable_agent_message(
                 actor: work_run::NoteActor::Bot,
                 action: work_run::NoteAction::Status(krill_proto::bots::BotItemStatus::Working),
                 item_uid: Some("uid-started".into()),
+                number: None,
+                card: false,
                 status: krill_proto::bots::BotItemStatus::Working,
                 title: long_title.into(),
                 detail: String::new(),
@@ -4180,6 +4182,8 @@ fn chat_activity_rows_even_spacing_wide_chips_and_expandable_agent_message(
                 actor: work_run::NoteActor::Bot,
                 action: work_run::NoteAction::Commented,
                 item_uid: Some("uid-commented".into()),
+                number: None,
+                card: false,
                 status: krill_proto::bots::BotItemStatus::Working,
                 title: "Refactor authentication middleware pipeline".into(),
                 detail: "Long comment detail that should yield space first before crushing the item chip".into(),
@@ -6933,7 +6937,7 @@ fn chat_live_working_shows_its_state_on_the_turn_bar_above_the_work(cx: &mut Tes
 
 /// Spinners turning in the window right now. The clock drops the ones no frame drew at its next
 /// tick, so let a few pass first.
-fn active_spinners(cx: &mut VisualTestContext) -> usize {
+pub(super) fn active_spinners(cx: &mut VisualTestContext) -> usize {
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     for _ in 0..4 {
@@ -6984,7 +6988,7 @@ fn structured_turn<'a>(
 }
 
 /// The transcript as the next poll reads it.
-fn poll_items(
+pub(super) fn poll_items(
     shell: &gpui::Entity<Shell>,
     cx: &mut VisualTestContext,
     sid: SessionId,
@@ -11530,7 +11534,7 @@ fn composer_meta_parses_model_queued_and_set_queued_flags() {
     assert_eq!(meta.apply_error, None);
 }
 
-fn structured_bot_for(
+pub(super) fn structured_bot_for(
     session: SessionId,
     engine_mode: krill_proto::bots::BotEngineMode,
     lifecycle: krill_proto::bots::BotSessionLifecycle,
@@ -11547,7 +11551,7 @@ fn structured_bot_for(
     row
 }
 
-fn structured_state_snap(
+pub(super) fn structured_state_snap(
     bot_id: krill_proto::bots::BotId,
     session_id: SessionId,
     lifecycle: krill_proto::bots::BotSessionLifecycle,
@@ -12798,7 +12802,9 @@ fn structured_working_state_close_guard_queue_flush_esc_and_freeform_question(
     };
 
     let sid = SessionId(895);
-    let bot = structured_bot_for(sid, BotEngineMode::Structured, BotSessionLifecycle::Live, 0);
+    let mut bot = structured_bot_for(sid, BotEngineMode::Structured, BotSessionLifecycle::Live, 0);
+    // Its Home would take the follow-up at once.
+    bot.sessions[0].kind = krill_proto::bots::BotSessionKind::Chat;
     let bot_id = bot.id.clone();
     let rpc_log: std::sync::Arc<std::sync::Mutex<Vec<BotRpcRequest>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

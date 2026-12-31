@@ -43,11 +43,19 @@ pub(super) fn local_key(session: SessionId) -> ChatKey {
 }
 
 mod actions;
+mod artifact_cards;
 mod body;
 mod bot_rows;
+mod bot_work;
+#[cfg(test)]
+mod bot_work_tests;
 mod catalog;
 mod code_view;
 mod composer;
+mod decision_card;
+#[cfg(test)]
+mod direct_home_tests;
+mod feed_marks;
 mod images;
 mod inline_visual;
 mod keywords;
@@ -356,6 +364,8 @@ pub(crate) struct SessionChatLog {
     pub unread_from: Option<usize>,
     /// A bot chat's item changes and its newest owner turns (newest first).
     item_notes: (Vec<Arc<work_run::ItemNote>>, Vec<work_run::TurnStamp>),
+    /// In a bot's chat, its items by number: replies are marked with the ones they are about.
+    item_names: Option<Arc<feed_marks::ItemNames>>,
     /// Arrival timestamps (epoch ms) observed for live incremental `User` items whose wire payload
     /// omitted `item.at`, preventing bot `ItemNote` rows from jumping when a new prompt lands.
     observed_user_at_ms: BTreeMap<usize, u64>,
@@ -374,6 +384,8 @@ pub(crate) struct SessionChatLog {
     pub context_usage: Option<ContextUsageSnapshot>,
     /// Epoch milliseconds when the latest turn finished, used for the prompt cache countdown pill.
     pub last_turn_completed_at_ms: Option<u64>,
+    /// Since when a [direct Home](Shell::is_direct_bot_home) was seen with no turn running.
+    pub direct_idle_since_ms: Option<u64>,
 }
 
 impl SessionChatLog {
@@ -395,7 +407,7 @@ impl SessionChatLog {
             if self.items.is_empty() && self.item_notes.0.is_empty() {
                 work_run::DisplayFeed::empty()
             } else {
-                Arc::new(work_run::DisplayFeed::project_with_turn_stamps(
+                let feed = work_run::DisplayFeed::project_with_turn_stamps(
                     self.base_index,
                     &self.items,
                     self.unread_from,
@@ -403,9 +415,22 @@ impl SessionChatLog {
                     &self.item_notes.1,
                     &self.observed_user_at_ms,
                     self.turn_fold.as_ref(),
-                ))
+                );
+                Arc::new(match &self.item_names {
+                    Some(names) => feed.marked(names),
+                    None => feed,
+                })
             }
         }))
+    }
+
+    /// Makes this a bot's chat, whose replies are marked with the items in `names`.
+    fn set_item_names(&mut self, names: Arc<feed_marks::ItemNames>) {
+        if self.item_names.as_ref() != Some(&names) {
+            self.item_names = Some(names);
+            self.cached_feed = None;
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Shows a bot's item changes between the turns of its chat (Orca's item note rows).
@@ -841,6 +866,7 @@ enum RowAnchorKind {
     Item,
     QuestionBatch,
     WorkRun,
+    TimeDivider,
     UnreadDivider,
     ContextCleared,
     HarnessSwitch,
@@ -856,6 +882,7 @@ fn row_anchor_kind(row: &work_run::DisplayRow) -> RowAnchorKind {
         work_run::DisplayRow::Item { .. } => RowAnchorKind::Item,
         work_run::DisplayRow::QuestionBatch { .. } => RowAnchorKind::QuestionBatch,
         work_run::DisplayRow::WorkRun(_) => RowAnchorKind::WorkRun,
+        work_run::DisplayRow::TimeDivider { .. } => RowAnchorKind::TimeDivider,
         work_run::DisplayRow::UnreadDivider { .. } => RowAnchorKind::UnreadDivider,
         work_run::DisplayRow::ContextCleared { .. } => RowAnchorKind::ContextCleared,
         work_run::DisplayRow::HarnessSwitch { .. } => RowAnchorKind::HarnessSwitch,
@@ -894,6 +921,9 @@ fn row_content_fingerprint(row: &work_run::DisplayRow) -> u64 {
             run.changed_files.hash(&mut hasher);
             run.diff_added.hash(&mut hasher);
             run.diff_deleted.hash(&mut hasher);
+        }
+        work_run::DisplayRow::TimeDivider { at_ms, .. } => {
+            at_ms.hash(&mut hasher);
         }
         work_run::DisplayRow::UnreadDivider { .. }
         | work_run::DisplayRow::ContextCleared { .. } => {}
@@ -973,6 +1003,16 @@ fn rows_same_layout(a: &work_run::DisplayRow, b: &work_run::DisplayRow) -> bool 
                 && a_run.diff_added == b_run.diff_added
                 && a_run.diff_deleted == b_run.diff_deleted
         }
+        (
+            work_run::DisplayRow::TimeDivider {
+                abs_idx: a_idx,
+                at_ms: a_at,
+            },
+            work_run::DisplayRow::TimeDivider {
+                abs_idx: b_idx,
+                at_ms: b_at,
+            },
+        ) => a_idx == b_idx && a_at == b_at,
         (
             work_run::DisplayRow::UnreadDivider {
                 first_abs_idx: a_idx,
@@ -1428,6 +1468,9 @@ impl ChatList {
         }
         let prev = self.feed.rows();
         let next = feed.rows();
+        let same_layout = |(a, b): &(&work_run::DisplayRow, &work_run::DisplayRow)| {
+            rows_same_layout(a, b) && self.feed.row_marks(a) == feed.row_marks(b)
+        };
         let was_following = self.state.is_following_tail();
         let old_top = self.state.logical_scroll_top();
         let reader_anchor = (!was_following)
@@ -1445,18 +1488,14 @@ impl ChatList {
                 if old_base == new_base {
                     // Diff only the changed middle/tail slice inside `0..prev.len()`, preserving
                     // cached heights of unaffected rows and tail pending rows.
-                    let prefix = prev
-                        .iter()
-                        .zip(next.iter())
-                        .take_while(|(a, b)| rows_same_layout(a, b))
-                        .count();
+                    let prefix = prev.iter().zip(next.iter()).take_while(same_layout).count();
                     let max_suffix = (prev.len() - prefix).min(next.len() - prefix);
                     let suffix = prev
                         .iter()
                         .rev()
                         .zip(next.iter().rev())
                         .take(max_suffix)
-                        .take_while(|(a, b)| rows_same_layout(a, b))
+                        .take_while(same_layout)
                         .count();
                     let old_mid_end = prev.len() - suffix;
                     let new_mid_len = next.len() - prefix - suffix;
@@ -1470,7 +1509,7 @@ impl ChatList {
                         .rev()
                         .zip(next.iter().rev())
                         .take(max_suffix)
-                        .take_while(|(a, b)| rows_same_layout(a, b))
+                        .take_while(same_layout)
                         .count();
                     if suffix > 0 {
                         // Pure head prepend/drain (including straddling turn fold): splice only
@@ -1620,6 +1659,16 @@ pub(crate) struct ChatState {
     /// Each bot's item changes, as chat lines, and when they were read (Orca's item note rows).
     pub(super) bot_notes: BTreeMap<BotKey, (std::time::Instant, Vec<BotNote>)>,
     pub(super) bot_notes_tasks: BTreeMap<BotKey, Task<()>>,
+    /// What each bot's items ask and do now, read together with `bot_notes`.
+    pub(super) bot_work: BTreeMap<BotKey, bot_work::BotWork>,
+    /// Answers picked on decision cards, by the question they belong to.
+    pub(super) decision_drafts: BTreeMap<(BotKey, String), decision_card::DecisionDraft>,
+    /// Sizes of the files shown as cards.
+    pub(super) artifact_files: artifact_cards::ArtifactFiles,
+    /// Redraws a bot's chat every minute while its cards say how long ago something happened.
+    pub(super) work_clock: Option<Task<()>>,
+    /// Task rows whose message is being moved, or was, by item and the time it was said.
+    pub(super) task_moves: BTreeMap<(String, String), bot_work::TaskMove>,
     /// Each bot's SOUL.md first paragraph, the persona line its empty chat says (Orca).
     pub(super) bot_souls: BTreeMap<BotKey, String>,
     /// Offer IDs currently creating a bot, to prevent duplicate creation on double click.
@@ -3326,7 +3375,6 @@ impl Shell {
     /// Keeps a bot chat's item lines current: the Home Chat shows every change since it began,
     /// another chat the changes it made. The bot's items are read again every few seconds.
     pub(super) fn sync_bot_item_notes(&mut self, key: &ChatKey, cx: &mut Context<Self>) {
-        const REFRESH: Duration = Duration::from_secs(5);
         if let Some(live_bot) = self
             .sidebar_bots
             .iter()
@@ -3352,7 +3400,7 @@ impl Shell {
             .chat
             .bot_notes
             .get(&bot_key)
-            .is_none_or(|(at, _)| at.elapsed() >= REFRESH);
+            .is_none_or(|(at, _)| at.elapsed() >= BOT_ITEMS_REFRESH);
         if stale
             && !self.chat.bot_notes_tasks.contains_key(&bot_key)
             && let Some(rpc) = self.bot_rpc_on(&key.0)
@@ -3436,7 +3484,9 @@ impl Shell {
                     let previous = this.chat.bot_notes.remove(&task_bot_key).map(|(_, n)| n);
                     let notes = match (items, memory) {
                         (Ok(BotRpcResponse::Items(items)), memory) => {
+                            changed |= this.read_bot_work(&task_bot_key, &items);
                             let mut notes = bot_notes(&items);
+                            bot_work::show_work_cards(&mut notes, &items, this.chat_now_epoch_ms());
                             if let Ok(BotRpcResponse::MemoryHistory(entries)) = memory {
                                 notes.extend(memory_notes(&entries));
                             }
@@ -3489,11 +3539,16 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
-        let notes_changed = self
+        let names = self
             .chat
-            .logs
-            .get_mut(key)
-            .is_some_and(|log| log.set_item_notes(notes, turns));
+            .bot_work
+            .get(&bot_key)
+            .map(|work| Arc::clone(&work.names))
+            .unwrap_or_default();
+        let notes_changed = self.chat.logs.get_mut(key).is_some_and(|log| {
+            log.set_item_names(names);
+            log.set_item_notes(notes, turns)
+        });
         if notes_changed {
             self.recompute_chat_find(key);
         }
@@ -3583,6 +3638,53 @@ impl Shell {
         }
         self.chat_bot_session_summary(key)
             .is_some_and(|s| krill_bots_ui::bots::is_ready_bot_session(s, None))
+    }
+
+    /// A structured bot's Home. krilld itself places each message sent there: into the running
+    /// turn, into a work of its own or on its queue. So the app never holds one back for a turn.
+    pub(super) fn is_direct_bot_home(&self, key: &ChatKey) -> bool {
+        use krill_proto::bots::{BotEngineMode, BotSessionLifecycle};
+        self.chat_bot_session_summary(key).is_some_and(|session| {
+            let (engine, lifecycle) = self
+                .bot_chat_state(key)
+                .map_or((session.engine_mode, session.lifecycle), |state| {
+                    (state.engine_mode, state.lifecycle)
+                });
+            engine == BotEngineMode::Structured
+                && matches!(
+                    lifecycle,
+                    BotSessionLifecycle::AtRest | BotSessionLifecycle::Live
+                )
+                && krill_bots_ui::bots::rpc::is_home_chat_session(session)
+        }) && self.bot_rpc_on(&key.0).is_some()
+    }
+
+    /// Whether this message was sent to a [direct Home](Self::is_direct_bot_home) beside a turn
+    /// that runs or starts before it: its bubble stays below that turn instead of opening one.
+    pub(super) fn waits_below_turn(&self, key: &ChatKey, pending_id: u64) -> bool {
+        self.chat
+            .pending_origin_was_working
+            .contains(&(key.clone(), pending_id))
+            && self.is_direct_bot_home(key)
+    }
+
+    /// Whether this sent message starts the next turn, which its transcript does not show yet.
+    pub(super) fn opens_turn(&self, key: &ChatKey, pending: &PendingChatPrompt) -> bool {
+        matches!(
+            pending.status,
+            PendingStatus::Sending | PendingStatus::Submitted
+        ) && !self.waits_below_turn(key, pending.id)
+    }
+
+    /// Whether a bot is still taking in a prompt, which can wait for its CLI to wake up.
+    pub(super) fn bot_prompt_in_flight(&self, key: &ChatKey) -> bool {
+        self.chat.prompt_tasks.contains_key(key)
+            || self
+                .chat
+                .pending_prompts
+                .get(key)
+                .is_some_and(|entries| entries.iter().any(|p| p.status == PendingStatus::Sending))
+                && self.is_direct_bot_home(key)
     }
 
     /// Returns `true` when `pane` is a bot pane that is not in explicit `PtyTakeover`,
@@ -4347,13 +4449,17 @@ impl Shell {
                 return;
             }
         }
+        // A task's answer goes with the message that task was given, and only it does.
+        let task_of = |item: &ChatItem| work_run::is_task_row(item).then(|| item.tool_id.clone());
         let retried = self.chat.logs.get(key).and_then(|log| {
             let rel = abs_idx.checked_sub(log.base_index)?;
+            let task = log.items.get(rel).and_then(|reply| task_of(reply));
             log.items[..rel.min(log.items.len())]
                 .iter()
                 .rev()
                 .find_map(|item| {
                     if item.kind != ChatItemKind::User
+                        || task_of(item) != task
                         || work_run::parse_inbound_notice(&item.text).is_some()
                         || bot_rows::is_orchestration_mail_prompt(&item.text)
                         || work_run::is_context_cleared_marker(&item.text)
@@ -4945,9 +5051,25 @@ impl Shell {
             .archived_chat_view
             .as_ref()
             .map(|(h, _, sid)| (h.clone(), *sid));
+        // A message krilld still holds keeps its bubble for when its Home is opened again.
+        let waiting: BTreeSet<ChatKey> = self
+            .chat
+            .pending_prompts
+            .keys()
+            .filter(|key| !shown.contains(key) && self.is_direct_bot_home(key))
+            .cloned()
+            .collect();
         let chat = &mut self.chat;
         let keep = |key: &ChatKey| shown.contains(key);
         let keep_log = |key: &ChatKey| shown.contains(key) || archived_key.as_ref() == Some(key);
+        for key in waiting.iter().filter(|key| !keep_log(key)) {
+            // The transcript is read anew then.
+            for entry in chat.pending_prompts.get_mut(key).into_iter().flatten() {
+                entry.origin_item = 0;
+                chat.pending_epochs.insert((key.clone(), entry.id), 0);
+                chat.rebased_pending_prompts.insert((key.clone(), entry.id));
+            }
+        }
         chat.pane_widths.retain(|pane, _| live_panes.contains(pane));
         chat.auth_prompt_screen_cache
             .borrow_mut()
@@ -5063,7 +5185,10 @@ impl Shell {
         let sending = &chat.prompt_tasks;
         let turn_tasks = &chat.turn_tasks;
         let keep_flight = |key: &ChatKey| {
-            keep(key) || sending.contains_key(key) || turn_tasks.keys().any(|(k, _)| k == key)
+            keep(key)
+                || waiting.contains(key)
+                || sending.contains_key(key)
+                || turn_tasks.keys().any(|(k, _)| k == key)
         };
         chat.prompt_review.retain(keep_flight);
         chat.draft_attachments.retain(|key, _| keep(key));
@@ -9195,10 +9320,7 @@ impl Shell {
                 .is_none_or(|pane| !self.paste_queue.has_pending_for(pane))
             && self.chat.inputs.get(key).is_some_and(|(input, _)| {
                 let text = input.read(cx).value();
-                let trimmed = text.trim();
-                !trimmed.is_empty()
-                    && !trimmed.eq_ignore_ascii_case("/clear")
-                    && !trimmed.eq_ignore_ascii_case("/new")
+                !text.trim().is_empty() && !catalog::clears_bot_chat(&text)
             }) {
             ChatSubmitMode::Steer
         } else {
@@ -9354,7 +9476,13 @@ impl Shell {
             && self.chat.prompt_tasks.contains_key(key);
         let composer_apply_in_flight =
             !self.chat.prompt_review.contains(key) && self.chat_composer_apply_in_flight(key);
-        let queue_for_working_or_delivery = (working || in_flight_delivery)
+        // A direct Home takes a message at any time, but a clear would end its turn.
+        let clears = |(input, _): &(gpui::Entity<TextareaState>, _)| {
+            catalog::clears_bot_chat(&input.read(cx).value())
+        };
+        let waits_for_turn = working
+            && (!self.is_direct_bot_home(key) || self.chat.inputs.get(key).is_some_and(clears));
+        let queue_for_working_or_delivery = (waits_for_turn || in_flight_delivery)
             && matches!(mode, ChatSubmitMode::Auto | ChatSubmitMode::Queue);
         'queue_prompt: {
             if has_pending_paste || !(queue_for_working_or_delivery || composer_apply_in_flight) {
@@ -9927,13 +10055,22 @@ impl Shell {
             return;
         }
         let agent_state = self.effective_chat_agent_state(key, cx);
+        // Only a composer change or another delivery holds a message for a direct Home, and only
+        // a clear waits for its turn.
+        let next = |log: &SessionChatLog| {
+            let next = log.queued_prompts.front()?;
+            Some(!catalog::clears_bot_chat(&next.submitted_payload))
+        };
+        let direct =
+            self.is_direct_bot_home(key) && self.chat.logs.get(key).and_then(next) == Some(true);
         if matches!(
             agent_state,
             krill_proto::control::AgentState::Working
                 | krill_proto::control::AgentState::Waiting
                 | krill_proto::control::AgentState::Blocked
-                | krill_proto::control::AgentState::Exited
-        ) {
+        ) && !direct
+            || agent_state == krill_proto::control::AgentState::Exited
+        {
             return;
         }
         let Some(pane) = self.chat_pane(key) else {
@@ -10046,6 +10183,9 @@ impl Shell {
             None,
             cx,
         );
+        if direct {
+            self.flush_queued_chat_prompt_if_ready(key, cx);
+        }
     }
 
     pub(super) fn is_chat_stop_cooldown(&self, key: &ChatKey, cx: &gpui::App) -> bool {
@@ -10138,7 +10278,7 @@ impl Shell {
         // S-09: Bound bot chats send via daemon `SendBotChatPrompt` (which can wait up to 50s);
         // allow Stop/Esc while the bot is working or its RPC prompt task is in flight, while
         // keeping raw PTY prompt paste protection intact for non-bot chats.
-        let bot_prompt_in_flight = is_bot_chat && self.chat.prompt_tasks.contains_key(key);
+        let bot_prompt_in_flight = is_bot_chat && self.bot_prompt_in_flight(key);
         if !is_working && !bot_prompt_in_flight {
             return false;
         }
@@ -11658,6 +11798,20 @@ impl Shell {
         } else {
             self.chat.pending_origin_at_ms.remove(&entry_key);
         }
+        let origin_was_working = origin_was_working
+            || self.is_direct_bot_home(key)
+                && (self
+                    .bot_chat_state(key)
+                    .is_some_and(|st| st.working || st.pending_prompt.is_some())
+                    || self.chat.pending_prompts.get(key).is_some_and(|entries| {
+                        entries.iter().any(|p| {
+                            p.id != pending_id
+                                && matches!(
+                                    p.status,
+                                    PendingStatus::Sending | PendingStatus::Submitted
+                                )
+                        })
+                    }));
         if origin_was_working {
             self.chat
                 .pending_origin_was_working
@@ -11688,8 +11842,11 @@ impl Shell {
     ) {
         self.chat.prompt_tasks.remove(key);
         self.chat.turn_tasks.remove(&(key.clone(), pending_id));
-        self.chat.prompt_failed.remove(key);
-        self.chat.prompt_error_messages.remove(key);
+        // Messages to a direct Home overlap: one arriving says nothing about one that failed.
+        if !self.is_direct_bot_home(key) {
+            self.chat.prompt_failed.remove(key);
+            self.chat.prompt_error_messages.remove(key);
+        }
         if let Some(entries) = self.chat.pending_prompts.get_mut(key)
             && let Some(entry) = entries.iter_mut().find(|p| p.id == pending_id)
             && entry.status != PendingStatus::Submitted
@@ -11788,9 +11945,21 @@ impl Shell {
     ) {
         const SUBMITTED_UNBOUND_TIMEOUT_MS: u64 = 120_000;
         let now_ms = self.chat_now_epoch_ms();
+        let direct = self.is_direct_bot_home(key);
+        // The turn that waiting messages stood below is over, and its Home takes them in order.
+        let direct_idle = direct
+            && matches!(
+                agent_state,
+                Some(
+                    krill_proto::control::AgentState::Done
+                        | krill_proto::control::AgentState::Unknown
+                )
+            )
+            && self.chat_bot(key).is_some_and(|bot| !bot.paused);
         let Some(log) = self.chat.logs.get_mut(key) else {
             return;
         };
+        log.direct_idle_since_ms = direct_idle.then(|| log.direct_idle_since_ms.unwrap_or(now_ms));
         let log_bound = log.bound;
         let Some(entries) = self.chat.pending_prompts.get_mut(key) else {
             return;
@@ -11913,6 +12082,16 @@ impl Shell {
                 }
             }
         }
+        if direct_idle
+            && let Some(next) = entries
+                .iter()
+                .find(|p| p.status != PendingStatus::ReviewRequired && !matched_ids.contains(&p.id))
+        {
+            self.chat
+                .pending_origin_was_working
+                .remove(&(key.clone(), next.id));
+        }
+        let mut unplaced_ids = Vec::new();
         // P0-1 / S-10: Evict stale `Submitted` and `Queued` entries on newer `User`/`Assistant`
         // turns (when bound), or when the session completes a turn (`Working -> Done`/`Waiting`/
         // `Unknown`) even when `!log.bound`, plus a bounded timeout for unbound `Submitted` cards.
@@ -11922,6 +12101,17 @@ impl Shell {
                 PendingStatus::Queued | PendingStatus::Submitted
             ) || matched_ids.contains(&entry.id)
             {
+                continue;
+            }
+            if direct {
+                // krilld writes a row for every message it ran, in any order, so only its own row
+                // settles a bubble. One an idle bot still has no row for never arrived.
+                if log.direct_idle_since_ms.is_some_and(|idle| {
+                    now_ms.saturating_sub(idle.max(entry.submitted_at_ms))
+                        >= SUBMITTED_UNBOUND_TIMEOUT_MS
+                }) {
+                    unplaced_ids.push(entry.id);
+                }
                 continue;
             }
             let entry_key = (key.clone(), entry.id);
@@ -12016,6 +12206,12 @@ impl Shell {
                 || unbound_submitted_timed_out
             {
                 matched_ids.push(entry.id);
+            }
+        }
+        for entry in entries.iter_mut() {
+            if unplaced_ids.contains(&entry.id) {
+                entry.status = PendingStatus::ReviewRequired;
+                self.chat.pending_revision = self.chat.pending_revision.wrapping_add(1);
             }
         }
         if matched_ids.is_empty() {
@@ -12207,7 +12403,9 @@ impl Shell {
         }
         // CHAT-26: if the agent is currently `Working`, queue the retried prompt instead of writing
         // directly to the busy PTY.
-        if self.effective_chat_agent_state(key, cx) == krill_proto::control::AgentState::Working {
+        if self.effective_chat_agent_state(key, cx) == krill_proto::control::AgentState::Working
+            && !self.is_direct_bot_home(key)
+        {
             let removed = self.chat.pending_prompts.get_mut(key).and_then(|entries| {
                 let pos = entries.iter().position(|p| p.id == pending_id)?;
                 Some(entries.remove(pos))
@@ -13815,7 +14013,8 @@ fn display_row_matches_query(row: &work_run::DisplayRow, query_lower: &str) -> b
                     .iter()
                     .any(|sec| sec.text.to_lowercase().contains(query_lower))
         }),
-        work_run::DisplayRow::UnreadDivider { .. }
+        work_run::DisplayRow::TimeDivider { .. }
+        | work_run::DisplayRow::UnreadDivider { .. }
         | work_run::DisplayRow::ContextCleared { .. }
         | work_run::DisplayRow::HarnessSwitch { .. }
         | work_run::DisplayRow::ContextRollover { .. }
@@ -13852,6 +14051,9 @@ fn display_row_matches_query(row: &work_run::DisplayRow, query_lower: &str) -> b
     }
 }
 
+/// How long a reading of a bot's items stays current.
+const BOT_ITEMS_REFRESH: Duration = Duration::from_secs(5);
+
 /// An item change and the chat that made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BotNote {
@@ -13870,6 +14072,8 @@ fn offer_notes(offers: Vec<krill_proto::bots::BotOffer>) -> Vec<BotNote> {
                 at_ms: offer.offered_at_ms,
                 actor: NoteActor::Bot,
                 item_uid: None,
+                number: None,
+                card: false,
                 title: offer.name.clone(),
                 action: NoteAction::CreateOffer(Box::new(offer)),
                 status: krill_proto::bots::BotItemStatus::Planned,
@@ -13898,6 +14102,8 @@ fn memory_notes(entries: &[krill_proto::bots::BotMemoryHistoryEntry]) -> Vec<Bot
                         other_changes,
                     }),
                     item_uid: None,
+                    number: None,
+                    card: false,
                     title: String::new(),
                     status: krill_proto::bots::BotItemStatus::Done,
                     detail: String::new(),
@@ -13906,6 +14112,18 @@ fn memory_notes(entries: &[krill_proto::bots::BotMemoryHistoryEntry]) -> Vec<Bot
             }
         })
         .collect()
+}
+
+/// What a link event attached, as `"{kind}:{target}"` records it.
+fn linked_to(text: &str) -> krill_proto::bots::BotItemLink {
+    use krill_proto::bots::BotItemLink;
+    let (kind, target) = text.split_once(':').unwrap_or(("", text));
+    match kind {
+        "dispatch" => BotItemLink::Dispatch(target.to_owned()),
+        "pr" => BotItemLink::Pr(target.to_owned()),
+        "file" => BotItemLink::File(target.to_owned()),
+        _ => BotItemLink::Url(target.to_owned()),
+    }
 }
 
 /// A bot's item events as chat lines, oldest first (snoozes are not said in chat).
@@ -13925,13 +14143,7 @@ fn bot_notes(items: &[krill_proto::bots::BotItem]) -> Vec<BotNote> {
                 }
                 BotItemEventKind::Edited => NoteAction::Updated,
                 BotItemEventKind::Commented => NoteAction::Commented,
-                BotItemEventKind::Linked => NoteAction::Linked(
-                    event
-                        .text
-                        .split_once(':')
-                        .map_or(event.text.as_str(), |(_, target)| target)
-                        .to_owned(),
-                ),
+                BotItemEventKind::Linked => NoteAction::Linked(linked_to(&event.text)),
                 BotItemEventKind::Status => {
                     let to = event
                         .text
@@ -13967,6 +14179,8 @@ fn bot_notes(items: &[krill_proto::bots::BotItem]) -> Vec<BotNote> {
                     actor,
                     action,
                     item_uid: Some(item.uid.clone()),
+                    number: Some(item.number),
+                    card: false,
                     title: item.title.clone(),
                     status: running_status,
                     detail,

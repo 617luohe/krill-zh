@@ -969,9 +969,13 @@ catalog! {
         HM_EMPTY_BODY => ("{bot}이(가) 일을 맡으면 무엇을 하고 있는지, 무엇이 필요한지와 함께 여기에 나타납니다.", "When {bot} takes on something for you, it shows up here with what it is doing and what it needs from you.", "当 {bot} 为你接手任务时，会在这里显示它正在做什么，以及需要你做什么。"),
         HM_ALL_CLEAR => ("확인할 항목이 없습니다", "Nothing needs you", "暂无事项需要你处理"),
         HM_NOTHING_NEEDS_YOU => ("확인할 항목이 없습니다.", "Nothing needs you.", "暂无事项需要你处理。"),
+        HM_NOTHING_WORKING => ("진행 중인 항목이 없습니다.", "Nothing is in progress.", "没有正在进行的项目。"),
+        HM_NOTHING_WAITING => ("대기 중인 항목이 없습니다.", "Nothing is waiting.", "没有等待中的项目。"),
         HM_CLEAR_FILTERS => ("필터 지우기", "Clear filters", "清除筛选"),
         HM_FILTER_LABEL => ("항목 필터", "Filter items", "筛选事项"),
         HM_FILTER_NEEDS_YOU => ("확인 필요만", "Needs you only", "仅显示需要你处理"),
+        HM_FILTER_WORKING => ("진행 중만", "In progress only", "仅进行中"),
+        HM_FILTER_WAITING => ("대기 중만", "Waiting only", "仅等待中"),
         HM_REMOVE_FILTER => ("{name} 필터 지우기", "Remove filter {name}", "移除筛选条件 {name}"),
         HM_DONE => ("완료", "Done", "完成"),
         HM_SNOOZE => ("미루기", "Snooze", "暂缓"),
@@ -2947,7 +2951,7 @@ catalog! {
         PROMPT_CACHE_TIMER_TITLE => ("프롬프트 캐시 타이머", "Prompt cache timer", "提示缓存定时器"),
         PROMPT_CACHE_TIMER_DESC => ("턴 완료 후 프롬프트 캐시 만료까지 남은 시간을 채팅 입력창에 표시합니다. 기본 TTL은 5분입니다.", "Shows a countdown in the chat composer until the prompt cache expires after a turn. Default TTL is 5 minutes.", "在对话输入框中显示本轮结束后提示词缓存过期前的倒计时。默认 TTL 为 5 分钟。"),
         BOT_QUEUE_FOLLOW_UPS_TITLE => ("봇 작업 중 후속 메시지 대기열에 넣기", "Queue follow-ups while a bot works", "机器人工作时将后续消息排队"),
-        BOT_QUEUE_FOLLOW_UPS_DESC => ("켜면 봇이 현재 작업을 마친 뒤 후속 메시지를 보냅니다. 끄면 다음 단계에서 바로 반영합니다.", "Wait until the bot finishes. When off, it reads follow-ups at its next step.", "等待机器人完成当前工作。关闭后，机器人会在下一步读取后续消息。"),
+        BOT_QUEUE_FOLLOW_UPS_DESC => ("켜면 봇이 현재 작업을 마친 뒤 후속 메시지를 보냅니다. 끄면 다음 단계에서 바로 반영합니다. 터미널 없이 도는 봇의 홈 채팅에는 항상 바로 보냅니다.", "Wait until the bot finishes. When off, it reads follow-ups at its next step. Home chats of bots without a terminal always send right away.", "开启后，机器人在完成当前工作后发送后续消息；关闭后，会在下一步立即读取后续消息。没有终端的机器人的主页聊天始终会立即发送。"),
         YOLO_TITLE => ("에이전트 자동 승인 (YOLO 모드)", "Auto-approve (YOLO mode)", "自动批准（YOLO 模式）"),
         YOLO_DESC => ("켜면 파일 수정, 명령 실행 전에 묻지 않습니다. 원치 않는 변경이 생길 수 있습니다.", "When on, agents edit files and run commands without asking. Unwanted changes can happen.", "启用后，智能体无需询问即可编辑文件和运行命令。可能会发生意外更改。"),
         SECTION_AGENT_SAFETY => ("권한과 안전", "Permissions and safety", "权限与安全"),
@@ -4321,6 +4325,11 @@ catalog! {
         CREDENTIALS_REJECTED => ("서비스 인증이 거부되었습니다. 로그인이나 API 키를 확인하세요", "Service rejected credentials. Check your sign-in or API key", "服务拒绝了凭据。请检查登录信息或 API 密钥"),
         SERVICE_RATE_LIMITED => ("서비스 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요", "Service rate limit reached. Try again later", "已达到服务速率限制。请稍后重试"),
         BOT_NOT_FOUND => ("봇을 찾을 수 없습니다", "Bot not found", "找不到机器人"),
+        TASK_BOT_PAUSED => ("봇이 일시정지되어 작업을 옮길 수 없습니다", "The bot is paused, so its work can't be moved", "机器人已暂停，无法移动其工作"),
+        TASK_CLOSED => ("이미 끝난 작업입니다", "This work is already closed", "此工作已经结束"),
+        TASK_HELD_BY_WORKER => ("워커가 맡은 작업은 옮길 수 없습니다", "A worker is on this, so it can't be moved", "有工作者正在处理，无法移动"),
+        TASK_NOT_PARALLEL => ("별도로 진행 중인 작업이 아닙니다", "This isn't running as its own work", "此工作并非单独进行中"),
+        TASK_ALREADY_PARALLEL => ("이미 별도 작업으로 진행 중입니다", "This already runs as its own work", "此工作已经作为单独工作进行中"),
         BOT_NOT_SET_UP => ("봇 설정이 아직 완료되지 않았습니다", "Bot is not set up yet", "机器人尚未设置完成"),
         BOT_HISTORY_UNREADABLE => ("이전 대화 기록을 읽지 못해 이어지지 않았습니다", "Earlier conversation could not be read and was not carried over", "无法读取之前的对话，因此未能沿用"),
         BOT_ALREADY_RUNNING => ("이미 실행 중입니다", "Already running", "已在运行"),
@@ -4644,6 +4653,34 @@ catalog! {
         MULTI_SEND => ("선택 보내기", "Send selection", "发送所选内容"),
         SENDING => ("보내는 중…", "Sending…", "正在发送…"),
     }
+    chat_work {
+        STRIP => ("이 봇의 활성 작업", "This bot's active tasks", "此机器人的活动任务"),
+        STRIP_NEEDS_YOU => ("결정 {n}", "Decide {n}", "待决策 {n}"),
+        STRIP_WORKING => ("실행 중 {n}", "Running {n}", "运行中 {n}"),
+        STRIP_WAITING => ("대기 {n}", "Waiting {n}", "等待中 {n}"),
+        STRIP_OPEN => ("작업실 열기", "Open workroom", "打开工作间"),
+        STRIP_OPEN_STATUS => ("{status}, 작업실에서 보기", "{status}, show in workroom", "{status}，在工作间中查看"),
+        OPEN_ITEM => ("#{n} {title}, 작업실에서 열기", "#{n} {title}, open in workroom", "#{n} {title}，在工作间中打开"),
+        OPEN_ITEM_STATUS => ("#{n} {title}, {status}, 작업실에서 열기", "#{n} {title}, {status}, open in workroom", "#{n} {title}，{status}，在工作间中打开"),
+        MORE_TAGS => ("+{n}", "+{n}", "+{n}"),
+        MOVE_MERGE => ("기존 작업에 합치기", "Merge into current work", "合并到当前工作"),
+        MOVE_SPLIT => ("별도 작업으로 분리", "Split into its own work", "拆分为单独工作"),
+        MOVE_MERGED => ("메인 채팅에 합쳤습니다", "Merged into the main chat", "已合并到主聊天"),
+        MOVE_WAS_SPLIT => ("별도 작업으로 분리했습니다", "Now runs as its own work", "现已作为单独工作运行"),
+        MOVE_REFUSED => ("지금은 옮길 수 없는 작업입니다", "This work can't be moved now", "此工作目前无法移动"),
+        MOVE_DAEMON_OUTDATED => ("작업을 옮기려면 데몬을 재시작해 업데이트하세요", "Restart the daemon to update it, then you can move work", "请重启守护进程以更新，之后即可移动工作"),
+        DECISION_TASK => ("작업", "Task", "任务"),
+        DECISION_ASKED => ("요청 시각", "Asked", "请求时间"),
+        DECISION_STEP => ("질문 {n}/{count}", "Question {n} of {count}", "问题 {n}/{count}"),
+        DECISION_MORE => ("결정 {n}건 더 보기", "{n} more to decide", "还有 {n} 项待决策"),
+        DECISION_FAILED => ("전송 실패", "Not sent", "发送失败"),
+        OPTION_RECOMMENDED => ("{option}, 추천", "{option}, recommended", "{option}（推荐）"),
+        ARTIFACT_OPEN => ("{name} 열기", "Open {name}", "打开 {name}"),
+        ARTIFACT_SHARED => ("아티팩트", "Artifact", "产物"),
+        ARTIFACT_LINK => ("링크", "Link", "链接"),
+        ARTIFACT_FILE => ("파일", "File", "文件"),
+        ARTIFACT_MISSING => ("찾을 수 없음", "Not found", "未找到"),
+    }
 }
 
 /// Korean particles that change with the final consonant (받침) of the word before them.
@@ -4877,6 +4914,11 @@ fn translate_daemon_notice_atom(trimmed: &str, lang: Language) -> Option<String>
             catalog::daemon_notice::COMPOSIO_KEY_MISSING
         }
         "bot is not set up" => catalog::daemon_notice::BOT_NOT_SET_UP,
+        "bot is paused" => catalog::daemon_notice::TASK_BOT_PAUSED,
+        "item is already closed" => catalog::daemon_notice::TASK_CLOSED,
+        "item is handled by an orchestration worker" => catalog::daemon_notice::TASK_HELD_BY_WORKER,
+        "item has no parallel work to merge" => catalog::daemon_notice::TASK_NOT_PARALLEL,
+        "item already has its own parallel work" => catalog::daemon_notice::TASK_ALREADY_PARALLEL,
         "earlier conversation could not be read and was not carried over" => {
             catalog::daemon_notice::BOT_HISTORY_UNREADABLE
         }
