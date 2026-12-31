@@ -52,8 +52,7 @@ pub fn localized_bot_description_for_lang(raw: &str, lang: Language) -> String {
         return trimmed.to_owned();
     };
     i18n::bot_template(tpl.id, lang)
-        .map(|copy| copy.description.to_owned())
-        .unwrap_or_else(|| trimmed.to_owned())
+        .map_or_else(|| trimmed.to_owned(), |copy| copy.description.to_owned())
 }
 
 /// Returns the localized stock description; user-edited custom descriptions pass through intact.
@@ -178,9 +177,10 @@ pub fn localized_event_name(tpl_id: &str, ev: &BotTemplateEvent) -> &'static str
 
 #[must_use]
 pub fn localized_skill_title(skill_id: &str) -> String {
-    i18n::bot_skill(skill_id, i18n::language())
-        .map(|(title, _)| format!("{title} ({skill_id})"))
-        .unwrap_or_else(|| skill_id.to_owned())
+    i18n::bot_skill(skill_id, i18n::language()).map_or_else(
+        || skill_id.to_owned(),
+        |(title, _)| format!("{title} ({skill_id})"),
+    )
 }
 
 #[must_use]

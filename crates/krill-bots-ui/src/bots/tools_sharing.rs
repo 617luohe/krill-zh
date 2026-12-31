@@ -2393,7 +2393,7 @@ mod tests {
         let desc =
             localized_mcp_app_desc_in("vercel", "fallback description", crate::i18n::Language::Zh);
         assert_ne!(desc, "fallback description");
-        assert!(desc.chars().any(|c| !c.is_ascii()), "{desc}");
+        assert!(!desc.is_ascii(), "{desc}");
     }
 
     fn dummy_tool(id: &str, name: &str) -> BotMcpToolConfig {
